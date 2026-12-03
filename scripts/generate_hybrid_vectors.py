@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import json
 import pathlib
+import shutil
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-CAST = "/Users/cruzmolina/.foundry/bin/cast"
+CAST = shutil.which("cast") or "cast"
 CLI_BIN = "/tmp/lean_sphincs_cli"
 
 CHAIN_ID = 31337

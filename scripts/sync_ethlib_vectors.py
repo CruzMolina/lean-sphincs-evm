@@ -54,9 +54,9 @@ def load_sha256sums(path: pathlib.Path) -> dict[str, str]:
 
 
 def main() -> None:
-    ethlib_root = pathlib.Path(
-        sys.argv[1] if len(sys.argv) > 1 else "/Users/cruzmolina/Documents/EthLib"
-    )
+    if len(sys.argv) < 2:
+        raise SystemExit("Usage: sync_ethlib_vectors.py <path-to-EthLib-checkout>")
+    ethlib_root = pathlib.Path(sys.argv[1])
     sphincs_dir = ethlib_root / "tests" / "cryptography" / "sphincs"
     verify_dir = sphincs_dir / "verify"
     sums = load_sha256sums(sphincs_dir / "SHA256SUMS")
