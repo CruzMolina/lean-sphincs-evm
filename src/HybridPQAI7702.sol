@@ -77,6 +77,7 @@ contract HybridPQAI7702 is IERC1271 {
     error ZeroPqPubKey();
     error Expired(uint256 deadline, uint256 currentTimestamp);
     error InvalidPqSignature();
+    error SelfCallNotAllowed();
 
     receive() external payable {}
 
@@ -157,6 +158,9 @@ contract HybridPQAI7702 is IERC1271 {
 
         uint256 len = calls.length;
         for (uint256 i = 0; i < len; i++) {
+            // Disallow self-calls so relayed PQ-only `execute` cannot bypass `OnlySelf`
+            // on dual-authorized methods such as `rotatePqPubKey`.
+            if (calls[i].to == address(this)) revert SelfCallNotAllowed();
             (bool ok, bytes memory ret) = calls[i].to.call{value: calls[i].value}(calls[i].data);
             if (!ok) {
                 assembly ("memory-safe") {

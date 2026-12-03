@@ -194,11 +194,13 @@ contract SafeIntegrationTest is Test {
     address internal recipient;
     address internal ecdsaOwner1;
     bytes32 internal pqPubKey1;
+    bytes32 internal pqPubKey2;
     bytes32 internal tx0Hash;
     bytes32 internal moduleTx0Hash;
     bytes internal pqSigGuardTx0;
     bytes internal pqSigModuleTx0;
     bytes internal pqSigErc1271Tx0;
+    bytes internal pqSigRotateGuard0;
 
     function setUp() public {
         string memory json = vm.readFile("test/vectors/safe_integration.json");
@@ -212,11 +214,13 @@ contract SafeIntegrationTest is Test {
         recipient = json.readAddress(".recipient");
         ecdsaOwner1 = json.readAddress(".ecdsaOwner1");
         pqPubKey1 = json.readBytes32(".pqPubKey1");
+        pqPubKey2 = json.readBytes32(".pqPubKey2");
         tx0Hash = json.readBytes32(".tx0Hash");
         moduleTx0Hash = json.readBytes32(".moduleTx0Hash");
         pqSigGuardTx0 = json.readBytes(".pqSigGuardTx0");
         pqSigModuleTx0 = json.readBytes(".pqSigModuleTx0");
         pqSigErc1271Tx0 = json.readBytes(".pqSigErc1271Tx0");
+        pqSigRotateGuard0 = json.readBytes(".pqSigRotateGuard0");
     }
 
     function _signEcdsa(uint256 pk, bytes32 digest) internal pure returns (bytes memory) {
@@ -381,5 +385,46 @@ contract SafeIntegrationTest is Test {
 
         assertEq(recipient.balance - balBefore, 1 ether);
         assertEq(safe.nonce(), 1);
+    }
+
+    function test_rotatePqPubKeyInstantlyRevokesStalePreApprovals() public {
+        vm.prank(safeDeployer);
+        MockSafeV141 safe = new MockSafeV141(ecdsaOwner1);
+        vm.deal(safeAddr, 2 ether);
+
+        vm.prank(guardDeployer);
+        HybridPQAISafeGuard guard = new HybridPQAISafeGuard(safeAddr, pqPubKey1);
+
+        vm.startPrank(safeAddr);
+        safe.enableModule(moduleAddr);
+        safe.setGuard(guardAddr);
+        safe.setModuleGuard(guardAddr);
+        vm.stopPrank();
+
+        // Pre-approve BOTH a Safe tx and a Module tx under old pqPubKey1
+        guard.approveSafeTx(tx0Hash, pqSigGuardTx0);
+        guard.approveModuleTx(moduleTx0Hash, pqSigModuleTx0);
+        assertTrue(guard.approvedSafeTx(tx0Hash));
+        assertTrue(guard.approvedModuleTx(moduleTx0Hash));
+
+        // Rotate pqPubKey1 -> pqPubKey2 (called by Safe + signed by pqPubKey1)
+        vm.prank(safeAddr);
+        guard.rotatePqPubKey(pqPubKey2, pqSigRotateGuard0);
+        assertEq(guard.pqPubKey(), pqPubKey2);
+        assertEq(guard.rotationNonce(), 1);
+
+        // Both stale pre-approvals are IMMEDIATELY revoked in O(1) via epoch bump!
+        assertFalse(guard.approvedSafeTx(tx0Hash));
+        assertFalse(guard.approvedModuleTx(moduleTx0Hash));
+
+        bytes memory ecdsaSig = _signEcdsa(ECDSA_PK1, tx0Hash);
+        vm.expectRevert(abi.encodeWithSelector(HybridPQAISafeGuard.SafeTxNotPqApproved.selector, tx0Hash));
+        safe.execTransaction(
+            recipient, 1 ether, "", ISafeMinimal.Operation.Call, 0, 0, 0, address(0), payable(address(0)), ecdsaSig
+        );
+
+        vm.prank(moduleAddr);
+        vm.expectRevert(abi.encodeWithSelector(HybridPQAISafeGuard.ModuleTxNotPqApproved.selector, moduleTx0Hash));
+        safe.execTransactionFromModule(recipient, 0.5 ether, "", ISafeMinimal.Operation.Call);
     }
 }

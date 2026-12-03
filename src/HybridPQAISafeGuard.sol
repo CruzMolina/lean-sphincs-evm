@@ -119,11 +119,12 @@ contract HybridPQAISafeGuard is IBaseTransactionGuard, IModuleGuard {
     /// @notice Monotonic replay-protection nonce for `execTransactionFromModule` calls.
     uint256 public moduleNonce;
 
-    /// @notice One-time PQ approvals keyed by Safe EIP-712 `safeTxHash`.
-    mapping(bytes32 => bool) public approvedSafeTx;
+    /// @dev One-time PQ approvals keyed by Safe EIP-712 `safeTxHash`, storing `rotationNonce + 1`
+    ///      so rotating `pqPubKey` instantaneously revokes all unconsumed pre-approvals in O(1).
+    mapping(bytes32 => uint256) internal _approvedSafeTxEpoch;
 
-    /// @notice One-time PQ approvals keyed by `computeModuleTxHash(...)`.
-    mapping(bytes32 => bool) public approvedModuleTx;
+    /// @dev One-time PQ approvals keyed by `computeModuleTxHash(...)`, storing `rotationNonce + 1`.
+    mapping(bytes32 => uint256) internal _approvedModuleTxEpoch;
 
     event SafeTxPqApproved(bytes32 indexed safeTxHash);
     event SafeTxPqConsumed(bytes32 indexed safeTxHash);
@@ -192,11 +193,21 @@ contract HybridPQAISafeGuard is IBaseTransactionGuard, IModuleGuard {
         return keccak256(abi.encode(ROTATE_PQ_TYPEHASH, block.chainid, address(this), safe, nonce, newPqPubKey));
     }
 
+    /// @notice Returns true iff `safeTxHash` is currently approved under the active `pqPubKey` epoch.
+    function approvedSafeTx(bytes32 safeTxHash) external view returns (bool) {
+        return _approvedSafeTxEpoch[safeTxHash] == rotationNonce + 1;
+    }
+
+    /// @notice Returns true iff `moduleTxHash` is currently approved under the active `pqPubKey` epoch.
+    function approvedModuleTx(bytes32 moduleTxHash) external view returns (bool) {
+        return _approvedModuleTxEpoch[moduleTxHash] == rotationNonce + 1;
+    }
+
     /// @notice Pre-approves a specific Safe EIP-712 `safeTxHash` using a valid `leanSPHINCS` signature.
     function approveSafeTx(bytes32 safeTxHash, bytes calldata pqSig) external {
         bytes32 digest = approveSafeTxDigest(safeTxHash);
         if (!_verifyPq(digest, pqSig)) revert InvalidPqSignature();
-        approvedSafeTx[safeTxHash] = true;
+        _approvedSafeTxEpoch[safeTxHash] = rotationNonce + 1;
         emit SafeTxPqApproved(safeTxHash);
     }
 
@@ -205,7 +216,7 @@ contract HybridPQAISafeGuard is IBaseTransactionGuard, IModuleGuard {
     function approveModuleTx(bytes32 moduleTxHash, bytes calldata pqSig) external {
         bytes32 digest = approveModuleTxDigest(moduleTxHash);
         if (!_verifyPq(digest, pqSig)) revert InvalidPqSignature();
-        approvedModuleTx[moduleTxHash] = true;
+        _approvedModuleTxEpoch[moduleTxHash] = rotationNonce + 1;
         emit ModuleTxPqApproved(moduleTxHash);
     }
 
@@ -249,8 +260,8 @@ contract HybridPQAISafeGuard is IBaseTransactionGuard, IModuleGuard {
             to, value, data, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, currentNonce - 1
         );
 
-        if (!approvedSafeTx[safeTxHash]) revert SafeTxNotPqApproved(safeTxHash);
-        delete approvedSafeTx[safeTxHash];
+        if (_approvedSafeTxEpoch[safeTxHash] != rotationNonce + 1) revert SafeTxNotPqApproved(safeTxHash);
+        delete _approvedSafeTxEpoch[safeTxHash];
         emit SafeTxPqConsumed(safeTxHash);
     }
 
@@ -273,9 +284,9 @@ contract HybridPQAISafeGuard is IBaseTransactionGuard, IModuleGuard {
 
         uint256 currentModuleNonce = moduleNonce;
         moduleTxHash = computeModuleTxHash(to, value, data, operation, module, currentModuleNonce);
-        if (!approvedModuleTx[moduleTxHash]) revert ModuleTxNotPqApproved(moduleTxHash);
+        if (_approvedModuleTxEpoch[moduleTxHash] != rotationNonce + 1) revert ModuleTxNotPqApproved(moduleTxHash);
 
-        delete approvedModuleTx[moduleTxHash];
+        delete _approvedModuleTxEpoch[moduleTxHash];
         moduleNonce = currentModuleNonce + 1;
         emit ModuleTxPqConsumed(moduleTxHash, module);
     }

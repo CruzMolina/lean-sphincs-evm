@@ -24,6 +24,7 @@ MODULE_ADDR = "0x00000000000000000000000000000000000010D1"
 RECIPIENT = "0x000000000000000000000000000000000000dEaD"
 
 SEED1 = "0x0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186"
+SEED2 = "0x2222222222222222222222222222222222222222222222222222222222222222"
 ECDSA_PK1 = 0xA11CE
 
 
@@ -80,6 +81,7 @@ def main() -> None:
     hybrid_owner_addr = compute_addr(HYBRID_DEPLOYER, 0)
 
     pq_pk1 = sh(CLI_BIN, "keygen", SEED1)
+    pq_pk2 = sh(CLI_BIN, "keygen", SEED2)
     owner1 = sh(CAST, "wallet", "address", "--private-key", f"0x{ECDSA_PK1:064x}")
 
     tx0_hash = safe_tx_hash(safe_addr, RECIPIENT, 10**18, "0x", 0)
@@ -159,6 +161,26 @@ def main() -> None:
         )
     )
 
+    # Guard PQ rotation digest at rotationNonce=0 (for stale pre-approval revocation test)
+    rotate_pq_typehash = sh(
+        CAST,
+        "keccak",
+        "HybridPQAISafeGuard.RotatePqPubKey(uint256 chainId,address guard,address safe,uint256 nonce,bytes32 newPqPubKey)",
+    )
+    rotate_guard_digest = keccak_hex(
+        sh(
+            CAST,
+            "abi-encode",
+            "f(bytes32,uint256,address,address,uint256,bytes32)",
+            rotate_pq_typehash,
+            str(CHAIN_ID),
+            guard_addr,
+            safe_addr,
+            "0",
+            pq_pk2,
+        )
+    )
+
     out = {
         "safeDeployer": SAFE_DEPLOYER,
         "guardDeployer": GUARD_DEPLOYER,
@@ -170,6 +192,7 @@ def main() -> None:
         "recipient": RECIPIENT,
         "ecdsaOwner1": owner1,
         "pqPubKey1": pq_pk1,
+        "pqPubKey2": pq_pk2,
         "tx0Hash": tx0_hash,
         "moduleTx0Hash": module_tx0_hash,
         "guardApproveDigest": approve_digest,
@@ -177,6 +200,7 @@ def main() -> None:
         "pqSigGuardTx0": sh(CLI_BIN, "sign", SEED1, approve_digest),
         "pqSigModuleTx0": sh(CLI_BIN, "sign", SEED1, approve_module_digest),
         "pqSigErc1271Tx0": sh(CLI_BIN, "sign", SEED1, erc1271_tx0_digest),
+        "pqSigRotateGuard0": sh(CLI_BIN, "sign", SEED1, rotate_guard_digest),
     }
     out_path = ROOT / "test" / "vectors" / "safe_integration.json"
     out_path.write_text(json.dumps(out, indent=2) + "\n")

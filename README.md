@@ -9,7 +9,7 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 hybrid ECDSA stopgaps
    - [`HybridPQAIAccount.sol`](src/HybridPQAIAccount.sol): ERC-1271 `v = 0` Safe contract owner enforcing `ECDSA AND leanSPHINCS` with domain-separated digests and bunker-mode ECDSA rotation.
    - [`HybridPQAI7702.sol`](src/HybridPQAI7702.sol): ERC-7201 EIP-7702 delegation target for EOAs adding permissionless `leanSPHINCS` relayed batch execution and hybrid ECDSA + `leanSPHINCS` ERC-1271 signatures.
 
-> **Status:** Unaudited emergency stopgap / research implementation. Verified across **30 Foundry tests** (26 independent EthLib KAT vectors + 1,280 fuzz runs + cross-domain confusion & cross-chain replay tests + Safe v1.4.1 `execTransaction` & `execTransactionFromModule` + real EIP-7702 delegation tests) on both legacy `solc` and `--via-ir`. Do not deploy to mainnet holding material funds without an independent audit.
+> **Status:** Unaudited emergency stopgap / research implementation. Verified across **32 Foundry tests** (26 independent EthLib KAT vectors + 1,280 fuzz runs + cross-domain confusion, self-call, epoch-revocation & cross-chain replay tests + Safe v1.4.1 `execTransaction` & `execTransactionFromModule` + real EIP-7702 delegation tests) on both legacy `solc` and `--via-ir`. Do not deploy to mainnet holding material funds without an independent audit.
 
 ## Side-by-Side EVM Benchmarks (`solc 0.8.36`, `optimizer_runs = 1_000_000`, Prague / Pectra)
 
@@ -45,7 +45,7 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 hybrid ECDSA stopgaps
 
 1. **Existing Gnosis Safe Guard (`HybridPQAISafeGuard.sol`) — Zero owner changes:**
    - Deploy `HybridPQAISafeGuard(safe, pqPubKey)` and attach it via **`Safe.setGuard(guard)`** (ERC-165 `0xe6d7a83a`) AND, on Safe v1.4.1+, **`Safe.setModuleGuard(guard)`** (ERC-165 `0x58401ed8`).
-   - Safe's existing ECDSA owners and UIs keep working unchanged, while **every** `execTransaction` (including `setGuard(0)` / `setModuleGuard(0)`) and **every** `execTransactionFromModule` is blocked unless explicitly pre-approved via `approveSafeTx` / `approveModuleTx` (ahead of time or atomically in a Multicall3 bundle).
+   - Safe's existing ECDSA owners and UIs keep working unchanged, while **every** `execTransaction` (including `setGuard(0)` / `setModuleGuard(0)`) and **every** `execTransactionFromModule` is blocked unless explicitly pre-approved via `approveSafeTx` / `approveModuleTx` (ahead of time or atomically in a Multicall3 bundle). Approvals are epoch-keyed to `rotationNonce + 1`, so rotating `pqPubKey` instantaneously revokes all unconsumed pre-approvals in O(1).
    - **Safe v1.3 caveat:** Safe v1.3 does not support `setModuleGuard`; on Safe v1.3, disable all ECDSA-controlled Safe modules when relying on `TransactionGuard`.
 2. **Gnosis Safe Contract Owner (`HybridPQAIAccount.sol`) — Native Safe `v = 0` ERC-1271 owner:**
    - Deploy `HybridPQAIAccount(ecdsaOwner, pqPubKey)` and add it as a Safe owner (`addOwnerWithThreshold` / `swapOwner`).
@@ -53,7 +53,7 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 hybrid ECDSA stopgaps
    - Includes `rotateEcdsaOwner(newOwner, pqSig)` so an exposed or compromised ECDSA key can be rotated in "bunker mode" using only the stateless `leanSPHINCS` key.
 3. **EOA EIP-7702 Delegation (`HybridPQAI7702.sol`) — Relayed PQ execution & hybrid ERC-1271:**
    - Delegate an EOA to `HybridPQAI7702` and atomically call `initialize(pqPubKey)` in the Type-4 tx (`msg.sender == address(this)` prevents front-running; uses ERC-7201 namespaced storage slot `0x720288e5014878b97ec75c577e400d5bdd8570ec0983bd009300349870489d00`).
-   - Supports permissionless relayed batch execution (`execute(calls, deadline, pqSig)`) so unexposed EOAs can transact without broadcasting new on-chain ECDSA signatures, plus hybrid `ECDSA AND leanSPHINCS` ERC-1271 (`isValidSignature`).
+   - Supports permissionless relayed batch execution (`execute(calls, deadline, pqSig)` — single-factor `leanSPHINCS` so unexposed EOAs can transact via relayers without broadcasting new on-chain ECDSA signatures, with self-calls disallowed so `execute` cannot bypass `OnlySelf` on `rotatePqPubKey`), plus dual-factor `ECDSA AND leanSPHINCS` on `isValidSignature` and `rotatePqPubKey`.
    - **Important EIP-7702 Protocol Caveat:** At the Ethereum protocol level, an EIP-7702 EOA's secp256k1 private key can always sign a new Type-4 authorization clearing/replacing delegation or send native ETH directly. EIP-7702 therefore **cannot** defend an EOA whose secp256k1 private key is already compromised — for funds that must survive a full ECDSA key break, migrate assets into a **Safe guarded by `HybridPQAISafeGuard`** or a **`HybridPQAIAccount`-owned Safe**.
 
 ## Repository Layout

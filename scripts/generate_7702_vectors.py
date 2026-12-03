@@ -91,6 +91,21 @@ def main() -> None:
         abi_encode("f(bytes32,uint256,address,bytes32)", erc1271_typehash, str(CHAIN_ID), eoa, exec_digest)
     )
 
+    # Self-call bypass regression test: valid PQ execute signature targeting `eoa` itself
+    self_call = keccak(abi_encode("f(bytes32,address,uint256,bytes32)", call_typehash, eoa, "0", empty_hash))
+    self_calls_hash = keccak(self_call)
+    self_exec_digest = keccak(
+        abi_encode(
+            "f(bytes32,uint256,address,uint256,uint256,bytes32)",
+            execute_typehash,
+            str(CHAIN_ID),
+            eoa,
+            "0",
+            str(DEADLINE),
+            self_calls_hash,
+        )
+    )
+
     out = {
         "eoa": eoa,
         "recipient": RECIPIENT,
@@ -102,6 +117,7 @@ def main() -> None:
         "pqSigRotate1": sh(CLI_BIN, "sign", SEED1, rot_digest),
         "pqSigErc1271": sh(CLI_BIN, "sign", SEED1, erc1271_digest),
         "pqSigConfusedErc1271": sh(CLI_BIN, "sign", SEED1, confused_erc1271_digest),
+        "pqSigSelfCall": sh(CLI_BIN, "sign", SEED1, self_exec_digest),
     }
     out_path = ROOT / "test" / "vectors" / "eip7702.json"
     out_path.write_text(json.dumps(out, indent=2) + "\n")

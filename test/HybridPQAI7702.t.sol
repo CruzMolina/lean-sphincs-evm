@@ -23,6 +23,7 @@ contract HybridPQAI7702Test is Test {
     bytes internal pqSigRotate1;
     bytes internal pqSigErc1271;
     bytes internal pqSigConfusedErc1271;
+    bytes internal pqSigSelfCall;
 
     function setUp() public {
         string memory json = vm.readFile("test/vectors/eip7702.json");
@@ -36,6 +37,7 @@ contract HybridPQAI7702Test is Test {
         pqSigRotate1 = json.readBytes(".pqSigRotate1");
         pqSigErc1271 = json.readBytes(".pqSigErc1271");
         pqSigConfusedErc1271 = json.readBytes(".pqSigConfusedErc1271");
+        pqSigSelfCall = json.readBytes(".pqSigSelfCall");
 
         assertEq(vm.addr(EOA_PK), eoa);
         impl = new HybridPQAI7702();
@@ -147,5 +149,19 @@ contract HybridPQAI7702Test is Test {
         // Cross-chain replay of ERC-1271 rejected
         vm.chainId(1);
         assertEq(HybridPQAI7702(eoa).isValidSignature(erc1271Hash, dualSig), bytes4(0xffffffff));
+    }
+
+    function test_executeRejectsSelfCall() public {
+        vm.prank(eoa);
+        HybridPQAI7702(eoa).initialize(pqPubKey1);
+
+        HybridPQAI7702.Call[] memory selfCalls = new HybridPQAI7702.Call[](1);
+        selfCalls[0] = HybridPQAI7702.Call({to: eoa, value: 0, data: ""});
+
+        // Even with a valid leanSPHINCS signature, execute MUST reject self-calls so a
+        // PQ-only relayer cannot satisfy `msg.sender == address(this)` on dual-auth methods.
+        vm.expectRevert(HybridPQAI7702.SelfCallNotAllowed.selector);
+        HybridPQAI7702(eoa).execute(selfCalls, deadline, pqSigSelfCall);
+        assertEq(HybridPQAI7702(eoa).executionNonce(), 0);
     }
 }
