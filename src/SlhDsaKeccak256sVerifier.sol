@@ -17,7 +17,12 @@ pragma solidity ^0.8.24;
 ///        - Hypertree: d = 8 layers of height h' = 8 (total height H = 64)
 ///        - WOTS+: w = 16 (4-bit nibbles), len1 = 64, len2 = 3, len = 67 chains
 ///      Note: Keccak-256 instantiation of FIPS 205 `SLH-DSA-256s` is unstandardized (FIPS 205
-///      specifies SHAKE256 and SHA-256); this implementation matches `scripts/slh_dsa_256s_cli.c`.
+///      specifies SHAKE256 and SHA-256). This implementation matches the exact 1-byte `H_msg`
+///      counter scheme of `0age/slh-dsa-keccak-256s` (129-byte `H_msg` over bare 32-byte hash)
+///      and is cross-verified bit-for-bit against three independent signers:
+///        - 0age's Go signer (`test/vectors/zeroage_go_vector.json`),
+///        - 0age's Rust/OpenCL signer (`test/vectors/zeroage_rust_vector.json`), and
+///        - our C99 signer (`scripts/slh_dsa_256s_cli.c`).
 ///      Compiles cleanly with both legacy solc codegen and `--via-ir`.
 library SlhDsaKeccak256sVerifier {
     /// @notice Exact byte length of a serialized SLH-DSA-256s signature (FIPS 205 Table 2).
@@ -33,8 +38,8 @@ library SlhDsaKeccak256sVerifier {
         if (sig.length != SIG_SIZE) return false;
 
         assembly ("memory-safe") {
-            // Memory layout (single reusable allocation, 2,272 bytes = 0x8e0):
-            //   hBuf [0x000..0x09f]: 132-byte H_msg scratchpad / 96-128 byte F,H scratchpad
+            // Memory layout (single reusable allocation, 2,368 bytes = 0x940):
+            //   hBuf [0x000..0x09f]: 129-byte H_msg scratchpad / 96-128 byte F,H scratchpad
             //     hBuf + 0:   PK.seed (32B, written once after H_msg)
             //     hBuf + 32:  ADRS (32B: layer[4] | tree[12] | type[4] | kp[4] | w2[4] | w3[4])
             //     hBuf + 64:  digest0 (32B)
@@ -49,14 +54,12 @@ library SlhDsaKeccak256sVerifier {
                 for {} height { height := sub(height, 1) } {
                     // Increment word2 (bits 63..32) by 1
                     baseAdrs := add(baseAdrs, 0x100000000)
-                    let mask := sub(0, and(pos, 1))
+                    let off := shl(5, and(pos, 1))
                     pos := shr(1, pos)
                     mstore(hBuf32, or(baseAdrs, pos))
-                    let sib := calldataload(cdPtr)
+                    mstore(add(hBuf64, off), node)
+                    mstore(sub(hBuf96, off), calldataload(cdPtr))
                     cdPtr := add(cdPtr, 32)
-                    let diff := and(xor(node, sib), mask)
-                    mstore(hBuf64, xor(node, diff))
-                    mstore(hBuf96, xor(sib, diff))
                     node := keccak256(hBuf, 128)
                 }
                 nextCd := cdPtr
@@ -76,6 +79,8 @@ library SlhDsaKeccak256sVerifier {
                 }
 
                 let tDst := add(hBuf, 0xe0)
+                let hBuf32 := add(hBuf, 32)
+                let hBuf64 := add(hBuf, 64)
                 for { let kappa := 0 } lt(kappa, 22) { kappa := add(kappa, 1) } {
                     // Extract 14-bit leaf index s_kappa from d0 (256b) || d1 (52b)
                     let s := 0
@@ -100,8 +105,8 @@ library SlhDsaKeccak256sVerifier {
 
                     let tIdx := or(shl(14, kappa), s)
                     // z = 0: FORS leaf hash F(PK.seed, ADRS_fors(0, tree0, leaf0, 0, tIdx), secret)
-                    mstore(add(hBuf, 32), or(forsBase, tIdx))
-                    mstore(add(hBuf, 64), calldataload(cdPtr))
+                    mstore(hBuf32, or(forsBase, tIdx))
+                    mstore(hBuf64, calldataload(cdPtr))
                     cdPtr := add(cdPtr, 32)
                     let node := keccak256(hBuf, 96)
 
@@ -115,55 +120,104 @@ library SlhDsaKeccak256sVerifier {
                 forsPk := keccak256(add(hBuf, 0xa0), 768)
             }
 
-            // Recover WOTS+ public leaf (67 chains, w=16) -> T_len (2,208 bytes)
+            // Recover WOTS+ public leaf (67 chains, w=16) -> T_len (2,208 bytes).
+            // Uses binary-decomposed (1 / 2 / 4 / 8) straight-line chain stepping to eliminate
+            // per-step EVM loop overhead across ~4,000 inner Keccak-256 chain hashes.
             function wotsPlusLeaf(hBuf, cdPtr, layerTree, leaf, msgIn) -> nextCd, leafOut {
-                let baseAdrs := or(layerTree, shl(64, leaf))
+                let chainAdrs := or(layerTree, shl(64, leaf))
                 // ADRS_pk: type=1 (WOTS_PK), kp=leaf, w2=0, w3=0
-                mstore(add(hBuf, 0xc0), or(baseAdrs, shl(96, 1)))
+                mstore(add(hBuf, 0xc0), or(chainAdrs, shl(96, 1)))
 
                 let hBuf32 := add(hBuf, 32)
                 let hBuf64 := add(hBuf, 64)
                 let tDst := add(hBuf, 0xe0)
+                let tMid := add(tDst, 2048)
+                let tEnd := add(tDst, 2144)
                 let csum := 960
 
-                // First 64 chains from 4-bit nibbles of msgIn (MSB first)
-                for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
+                // Single 67-chain loop: chains 0..63 consume msgIn nibbles, then at tMid
+                // msgIn switches to left-aligned 12-bit checksum for chains 64..66.
+                for {} iszero(eq(tDst, tEnd)) { tDst := add(tDst, 32) } {
+                    if eq(tDst, tMid) { msgIn := shl(244, csum) }
                     let d := shr(252, msgIn)
                     msgIn := shl(4, msgIn)
                     csum := sub(csum, d)
 
                     let val := calldataload(cdPtr)
                     cdPtr := add(cdPtr, 32)
-                    if lt(d, 15) {
-                        let chainAdrs := or(baseAdrs, shl(32, i))
-                        for {} lt(d, 15) { d := add(d, 1) } {
-                            mstore(hBuf32, or(chainAdrs, d))
-                            mstore(hBuf64, val)
-                            val := keccak256(hBuf, 96)
-                        }
-                    }
-                    mstore(tDst, val)
-                    tDst := add(tDst, 32)
-                }
+                    let adrs := or(chainAdrs, d)
+                    let rem := sub(15, d)
 
-                // Final 3 checksum chains (chains 64, 65, 66) from 12-bit csum (MSB nibble first)
-                csum := shl(244, csum)
-                for { let i := 64 } lt(i, 67) { i := add(i, 1) } {
-                    let d := shr(252, csum)
-                    csum := shl(4, csum)
-
-                    let val := calldataload(cdPtr)
-                    cdPtr := add(cdPtr, 32)
-                    if lt(d, 15) {
-                        let chainAdrs := or(baseAdrs, shl(32, i))
-                        for {} lt(d, 15) { d := add(d, 1) } {
-                            mstore(hBuf32, or(chainAdrs, d))
-                            mstore(hBuf64, val)
-                            val := keccak256(hBuf, 96)
-                        }
+                    if and(rem, 1) {
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
                     }
+                    if and(rem, 2) {
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                    }
+                    if and(rem, 4) {
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                    }
+                    if and(rem, 8) {
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                        adrs := add(adrs, 1)
+                        mstore(hBuf32, adrs)
+                        mstore(hBuf64, val)
+                        val := keccak256(hBuf, 96)
+                    }
+
+                    chainAdrs := add(chainAdrs, 0x100000000)
                     mstore(tDst, val)
-                    tDst := add(tDst, 32)
                 }
 
                 nextCd := cdPtr
@@ -179,16 +233,16 @@ library SlhDsaKeccak256sVerifier {
             let leaf := 0
             let curMsg := 0
 
-            // Step 1 & 2: H_msg(R, PK.seed, PK.root, M) + FORS recovery
+            // Step 1 & 2: H_msg(R, PK.seed, PK.root, M) (1-byte counter, 129B) + FORS recovery
             {
                 mstore(hBuf, calldataload(cdPtr))
                 mstore(add(hBuf, 32), pkSeed)
                 mstore(add(hBuf, 64), pkRoot)
                 mstore(add(hBuf, 96), message)
-                mstore(add(hBuf, 128), 0)
-                let d0 := keccak256(hBuf, 132)
-                mstore(add(hBuf, 128), shl(224, 1))
-                let d1 := keccak256(hBuf, 132)
+                mstore8(add(hBuf, 128), 0)
+                let d0 := keccak256(hBuf, 129)
+                mstore8(add(hBuf, 128), 1)
+                let d1 := keccak256(hBuf, 129)
 
                 tree := and(shr(144, d1), 0xffffffffffffff)
                 leaf := and(shr(136, d1), 0xff)

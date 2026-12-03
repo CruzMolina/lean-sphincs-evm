@@ -15,6 +15,17 @@ contract SlhDsaKeccak256sVerifierTest is Test {
     bytes32 internal message;
     bytes internal signature;
 
+    // Independent external vectors from 0age/slh-dsa-keccak-256s (MIT): Go signer + Rust/OpenCL signer
+    bytes32 internal goPkSeed;
+    bytes32 internal goPkRoot;
+    bytes32 internal goHash;
+    bytes internal goSig;
+
+    bytes32 internal rustPkSeed;
+    bytes32 internal rustPkRoot;
+    bytes32 internal rustHash;
+    bytes internal rustSig;
+
     function setUp() public {
         verifier = new SlhDsaKeccak256sVerifierContract();
         string memory json = vm.readFile("test/vectors/slh_dsa_256s.json");
@@ -23,6 +34,20 @@ contract SlhDsaKeccak256sVerifierTest is Test {
         message = json.readBytes32(".message");
         signature = json.readBytes(".signature");
         assertEq(signature.length, SlhDsaKeccak256sVerifier.SIG_SIZE);
+
+        string memory goJson = vm.readFile("test/vectors/zeroage_go_vector.json");
+        goPkSeed = goJson.readBytes32(".publicSeed");
+        goPkRoot = goJson.readBytes32(".publicRoot");
+        goHash = goJson.readBytes32(".hash");
+        goSig = goJson.readBytes(".signature");
+        assertEq(goSig.length, SlhDsaKeccak256sVerifier.SIG_SIZE);
+
+        string memory rustJson = vm.readFile("test/vectors/zeroage_rust_vector.json");
+        rustPkSeed = rustJson.readBytes32(".publicSeed");
+        rustPkRoot = rustJson.readBytes32(".publicRoot");
+        rustHash = rustJson.readBytes32(".hash");
+        rustSig = rustJson.readBytes(".signature");
+        assertEq(rustSig.length, SlhDsaKeccak256sVerifier.SIG_SIZE);
     }
 
     function test_validSlhDsaKeccak256sAndGas() public view {
@@ -32,7 +57,28 @@ contract SlhDsaKeccak256sVerifierTest is Test {
         uint256 gasUsed = g0 - gasleft();
 
         assertTrue(ok);
-        console2.log("SLH-DSA-Keccak-256s (n=32, 29,792B) external verify gas:", gasUsed);
+        console2.log("SLH-DSA-Keccak-256s (C99 vector) external verify gas:", gasUsed);
+    }
+
+    function test_crossVerifyZeroAgeGoAndRustVectors() public view {
+        bytes memory goSigLocal = goSig;
+        uint256 g0 = gasleft();
+        bool okGo = verifier.verify(goPkSeed, goPkRoot, goHash, goSigLocal);
+        uint256 gasGo = g0 - gasleft();
+        assertTrue(okGo, "0age Go signer vector failed");
+        console2.log("SLH-DSA-Keccak-256s (0age Go vector) external verify gas:", gasGo);
+
+        bytes memory rustSigLocal = rustSig;
+        uint256 g1 = gasleft();
+        bool okRust = verifier.verify(rustPkSeed, rustPkRoot, rustHash, rustSigLocal);
+        uint256 gasRust = g1 - gasleft();
+        assertTrue(okRust, "0age Rust/OpenCL signer vector failed");
+        console2.log("SLH-DSA-Keccak-256s (0age Rust vector) external verify gas:", gasRust);
+
+        // Cross-key / tampered checks on independent vectors
+        assertFalse(verifier.verify(goPkSeed, goPkRoot, rustHash, goSigLocal));
+        assertFalse(verifier.verify(rustPkSeed, rustPkRoot, goHash, goSigLocal));
+        assertFalse(verifier.verify(rustPkSeed, rustPkRoot, goHash, rustSigLocal));
     }
 
     function test_rejectsWrongMessageAndWrongKey() public view {

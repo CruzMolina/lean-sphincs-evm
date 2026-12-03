@@ -297,17 +297,17 @@ int main(int argc, char **argv) {
     memcpy(r_in + 64, msg, 32);
     keccak256(r_in, 96, rho);
 
-    /* H_msg(R, PK.seed, PK.root, msg) -> 47 bytes */
-    uint8_t hmsg_in[132];
+    /* H_msg(R, PK.seed, PK.root, msg) -> 47 bytes (1-byte counter, matching 0age/slh-dsa-keccak-256s) */
+    uint8_t hmsg_in[129];
     memcpy(hmsg_in, rho, 32);
     memcpy(hmsg_in + 32, pk_seed, 32);
     memcpy(hmsg_in + 64, pk_root, 32);
     memcpy(hmsg_in + 96, msg, 32);
     uint8_t d[64];
-    put_be32(hmsg_in + 128, 0);
-    keccak256(hmsg_in, 132, d);
-    put_be32(hmsg_in + 128, 1);
-    keccak256(hmsg_in, 132, d + 32);
+    hmsg_in[128] = 0;
+    keccak256(hmsg_in, 129, d);
+    hmsg_in[128] = 1;
+    keccak256(hmsg_in, 129, d + 32);
 
     uint64_t tree0 = 0;
     for (int i = 0; i < 7; i++) tree0 = (tree0 << 8) | d[39 + i];
