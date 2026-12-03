@@ -11,7 +11,7 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 hybrid ECDSA stopgaps
 
 > **Status:** Unaudited emergency stopgap / research implementation. Verified across **30 Foundry tests** (26 independent EthLib KAT vectors + 1,280 fuzz runs + cross-domain confusion & cross-chain replay tests + Safe v1.4.1 `execTransaction` & `execTransactionFromModule` + real EIP-7702 delegation tests) on both legacy `solc` and `--via-ir`. Do not deploy to mainnet holding material funds without an independent audit.
 
-## Side-by-Side EVM Benchmarks (`solc 0.8.36`, `optimizer_runs = 1_000_000`, Cancun)
+## Side-by-Side EVM Benchmarks (`solc 0.8.36`, `optimizer_runs = 1_000_000`, Prague / Pectra)
 
 | Metric | `leanSPHINCS` (`n = 16`) | `SLH-DSA-Keccak-256s` (`n = 32`) |
 | --- | ---: | ---: |
