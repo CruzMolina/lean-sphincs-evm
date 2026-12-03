@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {Test, console2} from "forge-std/Test.sol";
+import {stdJson} from "forge-std/StdJson.sol";
+import {HybridPQAIAccount} from "../src/HybridPQAIAccount.sol";
+import {IERC1271} from "../src/interfaces/IERC1271.sol";
+import {HybridPQAISafeGuard, IBaseTransactionGuard, ISafeMinimal} from "../src/HybridPQAISafeGuard.sol";
+
+/// @notice Minimal Gnosis Safe v1.4.1 harness reproducing exact EIP-712 hashing,
+///         nonce increment before `guard.checkTransaction`, ERC-165 guard validation,
+///         and `v = 0` ERC-1271 contract-signature verification.
+contract MockSafeV141 is ISafeMinimal {
+    bytes32 private constant DOMAIN_SEPARATOR_TYPEHASH =
+        keccak256("EIP712Domain(uint256 chainId,address verifyingContract)");
+    bytes32 private constant SAFE_TX_TYPEHASH = keccak256(
+        "SafeTx(address to,uint256 value,bytes data,uint8 operation,uint256 safeTxGas,uint256 baseGas,uint256 gasPrice,address gasToken,address refundReceiver,uint256 nonce)"
+    );
+
+    address public owner;
+    address public guard;
+    uint256 public override nonce;
+
+    constructor(address _owner) {
+        owner = _owner;
+    }
+
+    receive() external payable {}
+
+    function setGuard(address _guard) external {
+        require(msg.sender == address(this), "GS031");
+        if (_guard != address(0)) {
+            require(
+                HybridPQAISafeGuard(_guard).supportsInterface(type(IBaseTransactionGuard).interfaceId),
+                "GS300"
+            );
+        }
+        guard = _guard;
+    }
+
+    function domainSeparator() public view returns (bytes32) {
+        return keccak256(abi.encode(DOMAIN_SEPARATOR_TYPEHASH, block.chainid, address(this)));
+    }
+
+    function getTransactionHash(
+        address to,
+        uint256 value,
+        bytes calldata data,
+        Operation operation,
+        uint256 safeTxGas,
+        uint256 baseGas,
+        uint256 gasPrice,
+        address gasToken,
+        address payable refundReceiver,
+        uint256 _nonce
+    ) public view override returns (bytes32) {
+        bytes32 safeTxHash = keccak256(
+            abi.encode(
+                SAFE_TX_TYPEHASH,
+                to,
+                value,
+                keccak256(data),
+                uint8(operation),
+                safeTxGas,
+                baseGas,
+                gasPrice,
+                gasToken,
+                refundReceiver,
+                _nonce
+            )
+        );
+        return keccak256(abi.encodePacked(bytes1(0x19), bytes1(0x01), domainSeparator(), safeTxHash));
+    }
+
+    function execTransaction(
+        address to,
+        uint256 value,
+        bytes calldata data,
+        Operation operation,
+        uint256 safeTxGas,
+        uint256 baseGas,
+        uint256 gasPrice,
+        address gasToken,
+        address payable refundReceiver,
+        bytes memory signatures
+    ) external returns (bool success) {
+        // Exact Safe v1.4.1 order: compute txHash with current nonce, THEN increment nonce
+        bytes32 txHash = getTransactionHash(
+            to, value, data, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, nonce++
+        );
+        _checkSignature(txHash, signatures);
+
+        if (guard != address(0)) {
+            IBaseTransactionGuard(guard).checkTransaction(
+                to, value, data, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, signatures, msg.sender
+            );
+        }
+
+        require(operation == Operation.Call, "only call in harness");
+        (success,) = to.call{value: value}(data);
+        require(success, "GS013");
+
+        if (guard != address(0)) {
+            IBaseTransactionGuard(guard).checkAfterExecution(txHash, success);
+        }
+    }
+
+    function _checkSignature(bytes32 dataHash, bytes memory signatures) internal view {
+        require(signatures.length >= 65, "GS020");
+        bytes32 r;
+        bytes32 s;
+        uint8 v;
+        assembly {
+            r := mload(add(signatures, 0x20))
+            s := mload(add(signatures, 0x40))
+            v := byte(0, mload(add(signatures, 0x60)))
+        }
+        address signer;
+        if (v == 0) {
+            // Exact Safe v1.4.1 contract signature (ERC-1271) decoding
+            signer = address(uint160(uint256(r)));
+            uint256 offset = uint256(s);
+            require(offset + 32 <= signatures.length, "GS022");
+            uint256 sigLen;
+            assembly {
+                sigLen := mload(add(add(signatures, 0x20), offset))
+            }
+            require(offset + 32 + sigLen <= signatures.length, "GS023");
+            bytes memory contractSig;
+            assembly {
+                // Safe v1.4.1 passes a slice pointer directly into staticcall without byte-by-byte copying
+                contractSig := add(add(signatures, 0x20), offset)
+            }
+            require(IERC1271(signer).isValidSignature(dataHash, contractSig) == 0x1626ba7e, "GS024");
+        } else {
+            signer = ecrecover(dataHash, v, r, s);
+        }
+        require(signer != address(0) && signer == owner, "GS026");
+    }
+}
+
+contract SafeIntegrationTest is Test {
+    using stdJson for string;
+
+    uint256 internal constant ECDSA_PK1 = 0xA11CE;
+
+    address internal safeAddr;
+    address internal guardAddr;
+    address internal hybridOwnerAddr;
+    address internal recipient;
+    address internal ecdsaOwner1;
+    bytes32 internal pqPubKey1;
+    bytes32 internal tx0Hash;
+    bytes internal pqSigGuardTx0;
+    bytes internal pqSigErc1271Tx0;
+
+    function setUp() public {
+        string memory json = vm.readFile("test/vectors/safe_integration.json");
+        safeAddr = json.readAddress(".safe");
+        guardAddr = json.readAddress(".guard");
+        hybridOwnerAddr = json.readAddress(".hybridOwner");
+        recipient = json.readAddress(".recipient");
+        ecdsaOwner1 = json.readAddress(".ecdsaOwner1");
+        pqPubKey1 = json.readBytes32(".pqPubKey1");
+        tx0Hash = json.readBytes32(".tx0Hash");
+        pqSigGuardTx0 = json.readBytes(".pqSigGuardTx0");
+        pqSigErc1271Tx0 = json.readBytes(".pqSigErc1271Tx0");
+    }
+
+    function _signEcdsa(uint256 pk, bytes32 digest) internal pure returns (bytes memory) {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(pk, digest);
+        return abi.encodePacked(r, s, v);
+    }
+
+    function test_safeGuardErc165MatchesSafeV141() public {
+        deployCodeTo("HybridPQAISafeGuard.sol:HybridPQAISafeGuard", abi.encode(safeAddr, pqPubKey1), guardAddr);
+        HybridPQAISafeGuard guard = HybridPQAISafeGuard(guardAddr);
+
+        assertEq(type(IBaseTransactionGuard).interfaceId, bytes4(0xe6d7a83a));
+        assertTrue(guard.supportsInterface(0xe6d7a83a));
+        assertTrue(guard.supportsInterface(0x01ffc9a7));
+        assertFalse(guard.supportsInterface(0xffffffff));
+    }
+
+    function test_safeGuardBlocksCompromisedEcdsaAndAllowsPqApprovedTx() public {
+        // Deploy MockSafeV141 owned by classical ECDSA owner1, funded with 2 ETH
+        deployCodeTo("SafeIntegration.t.sol:MockSafeV141", abi.encode(ecdsaOwner1), safeAddr);
+        MockSafeV141 safe = MockSafeV141(payable(safeAddr));
+        vm.deal(safeAddr, 2 ether);
+
+        // Deploy & attach HybridPQAISafeGuard via Safe.setGuard
+        deployCodeTo("HybridPQAISafeGuard.sol:HybridPQAISafeGuard", abi.encode(safeAddr, pqPubKey1), guardAddr);
+        HybridPQAISafeGuard guard = HybridPQAISafeGuard(guardAddr);
+        vm.prank(safeAddr);
+        safe.setGuard(guardAddr);
+
+        // Verify Safe EIP-712 tx0Hash matches off-chain precomputed hash
+        bytes32 computedHash = safe.getTransactionHash(
+            recipient, 1 ether, "", ISafeMinimal.Operation.Call, 0, 0, 0, address(0), payable(address(0)), 0
+        );
+        assertEq(computedHash, tx0Hash);
+
+        // 1. Compromised ECDSA owner tries to execute WITHOUT leanSPHINCS approval -> REVERTS!
+        bytes memory ecdsaSig = _signEcdsa(ECDSA_PK1, tx0Hash);
+        vm.expectRevert(abi.encodeWithSelector(HybridPQAISafeGuard.SafeTxNotPqApproved.selector, tx0Hash));
+        safe.execTransaction(
+            recipient, 1 ether, "", ISafeMinimal.Operation.Call, 0, 0, 0, address(0), payable(address(0)), ecdsaSig
+        );
+
+        // 2. Compromised ECDSA owner tries to remove the guard (setGuard(0)) -> ALSO BLOCKED!
+        bytes memory removeGuardCall = abi.encodeCall(MockSafeV141.setGuard, (address(0)));
+        bytes32 removeHash = safe.getTransactionHash(
+            safeAddr, 0, removeGuardCall, ISafeMinimal.Operation.Call, 0, 0, 0, address(0), payable(address(0)), 0
+        );
+        vm.expectRevert(abi.encodeWithSelector(HybridPQAISafeGuard.SafeTxNotPqApproved.selector, removeHash));
+        safe.execTransaction(
+            safeAddr,
+            0,
+            removeGuardCall,
+            ISafeMinimal.Operation.Call,
+            0,
+            0,
+            0,
+            address(0),
+            payable(address(0)),
+            _signEcdsa(ECDSA_PK1, removeHash)
+        );
+
+        // 3. Operator submits leanSPHINCS approval for tx0Hash, then executes Safe tx -> SUCCEEDS!
+        {
+            bytes memory pqSigLocal = pqSigGuardTx0;
+            uint256 g0 = gasleft();
+            guard.approveSafeTx(tx0Hash, pqSigLocal);
+            console2.log("HybridPQAISafeGuard.approveSafeTx gas:", g0 - gasleft());
+        }
+
+        assertTrue(guard.approvedSafeTx(tx0Hash));
+
+        uint256 balBefore = recipient.balance;
+        safe.execTransaction(
+            recipient, 1 ether, "", ISafeMinimal.Operation.Call, 0, 0, 0, address(0), payable(address(0)), ecdsaSig
+        );
+        assertEq(recipient.balance - balBefore, 1 ether);
+        assertEq(safe.nonce(), 1);
+        // Approval is consumed immediately on execution
+        assertFalse(guard.approvedSafeTx(tx0Hash));
+    }
+
+    function test_safeErc1271V0ContractSignatureWithHybridPQAIAccount() public {
+        // Deploy HybridPQAIAccount as the Safe's contract owner
+        deployCodeTo(
+            "HybridPQAIAccount.sol:HybridPQAIAccount", abi.encode(ecdsaOwner1, pqPubKey1), hybridOwnerAddr
+        );
+        deployCodeTo("SafeIntegration.t.sol:MockSafeV141", abi.encode(hybridOwnerAddr), safeAddr);
+        MockSafeV141 safe = MockSafeV141(payable(safeAddr));
+        vm.deal(safeAddr, 2 ether);
+
+        // Encode Safe v1.4.1 v=0 contract signature:
+        //   static part (65B): abi.encodePacked(uint256(uint160(hybridOwner)), uint256(65), uint8(0))
+        //   dynamic part:      abi.encodePacked(uint256(dualSig.length), dualSig)
+        bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK1, tx0Hash), pqSigErc1271Tx0);
+        bytes memory safeV0Sig = abi.encodePacked(
+            bytes32(uint256(uint160(hybridOwnerAddr))),
+            bytes32(uint256(65)),
+            uint8(0),
+            bytes32(dualSig.length),
+            dualSig
+        );
+
+        uint256 balBefore = recipient.balance;
+        uint256 g0 = gasleft();
+        safe.execTransaction(
+            recipient, 1 ether, "", ISafeMinimal.Operation.Call, 0, 0, 0, address(0), payable(address(0)), safeV0Sig
+        );
+        uint256 execGas = g0 - gasleft();
+        console2.log("Safe v1.4.1 execTransaction (v=0 HybridPQAIAccount ECDSA+leanSPHINCS) gas:", execGas);
+
+        assertEq(recipient.balance - balBefore, 1 ether);
+        assertEq(safe.nonce(), 1);
+    }
+}

@@ -1,86 +1,77 @@
 # `lean-sphincs-evm`
 
-Gas-optimized EVM/Yul verifier and ERC-1271 / Safe-compatible hybrid ECDSA + `leanSPHINCS` stopgap account implementing [`ethereum/EthLib`](https://github.com/ethereum/EthLib)'s formally verified Keccak-256 stateless hash-based signature scheme **`leanSPHINCS`**.
+Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 hybrid ECDSA stopgaps, and zero-dependency C99 reference signers for Keccak-256 stateless hash-based signatures on Ethereum:
 
-> **Status:** Unaudited research / emergency stopgap implementation. Differentially verified bit-for-bit against all 26 SHA-256-pinned `ethereum/EthLib` verification vectors (`dce7a2de2`), plus 1,024 Foundry fuzz mutation runs and end-to-end key-rotation tests. Do not deploy to mainnet holding material funds without an independent audit.
+1. **`leanSPHINCS` (`n = 16`)** — exact EVM implementation of [`ethereum/EthLib`](https://github.com/ethereum/EthLib)'s formally verified Keccak-256 scheme (`EthLib/Cryptography/Sphincs/`, commit `dce7a2de2`), verified bit-for-bit against all 26 SHA-256-pinned EthLib verification vectors.
+2. **`SLH-DSA-Keccak-256s` (`n = 32`)** — FIPS 205 `SLH-DSA-256s` (NIST Level 5) instantiated with Ethereum-native Keccak-256 for apples-to-apples EVM gas, calldata, and security comparison.
+3. **Drop-in Safe v1.3 / v1.4.1 & ERC-1271 Hybrid Stopgaps** — [`HybridPQAIAccount.sol`](src/HybridPQAIAccount.sol) (ERC-1271 `v = 0` Safe owner with bunker-mode ECDSA rotation) and [`HybridPQAISafeGuard.sol`](src/HybridPQAISafeGuard.sol) (one-transaction `setGuard()` mandatory `leanSPHINCS` co-signer for any existing Safe multisig).
 
-## Why `leanSPHINCS` on the EVM?
+> **Status:** Unaudited emergency stopgap / research implementation. Verified across 24 Foundry tests (26 EthLib KAT vectors + 1,280 fuzz runs + Safe v1.4.1 `execTransaction` integration tests) on both legacy `solc` and `--via-ir`. Do not deploy to mainnet holding material funds without an independent audit.
 
-- **Pure Ethereum-native Keccak-256:** Uses the exact `KECCAK256` opcode already built into the EVM (FIPS 202 with original `0x01` padding) — no precompiles, no SHA-256 / SHAKE256 overhead, no elliptic curves, no pairings.
-- **Formally verified specification:** `ethereum/EthLib`'s Lean 4 specification (`EthLib/Cryptography/Sphincs/`, commit `dce7a2de2`) proves strong unforgeability in the Random Permutation Model with adversary advantage at most `(q + 264,685) / 2^127` for up to `2^30` signatures per key.
-- **Stateless signing:** Unlike stateful XMSS/LMS, signing is deterministic and stateless (`SK.seed` is 32 bytes) — no catastrophic state-reuse footgun across hardware signers or backups.
-- **Single-slot public key:** Public key is **32 bytes** (`PK.seed (16B) || PK.root (16B)` = 1 EVM `bytes32` storage slot).
-- **Compact & cheap on EVM:** Verification takes **123,592 execution gas** (`1,700` bytes runtime bytecode) across at most 515 Keccak-f[1600] permutations.
+## Side-by-Side EVM Benchmarks (`solc 0.8.36`, `optimizer_runs = 1_000_000`, Cancun)
 
-## Benchmarks (Solc `0.8.36`, `optimizer_runs = 1_000_000`, Cancun EVM)
+| Metric | `leanSPHINCS` (`n = 16`) | `SLH-DSA-Keccak-256s` (`n = 32`) |
+| --- | ---: | ---: |
+| **Execution gas (`verify`)** | **123,592 gas** (max valid) | **742,086 gas** median / **787,927** max |
+| **Verifier runtime bytecode** | **1,700 B** (`1,728` initcode) | **1,165 B** (`1,193` initcode) |
+| **Public key size** | **32 B** (1 EVM slot) | **64 B** (2 EVM slots) |
+| **Signature size** | **7,740 B** | **29,792 B** |
+| **Std L1 calldata gas (~15.95/B)** | **~123,500 gas** | **~475,200 gas** |
+| **EIP-7623 L1 floor (~39.9/B + 21k)** | **~330,000 gas** | **~1,210,000 gas** |
+| **Total L1 tx cost (approx)** | **~270k – 330k gas** | **~1.22M – 1.26M gas** |
+| **C99 sign time (Apple Silicon)** | **~165 ms / sig** | **~1,108 ms / sig** |
+| **Stateless signature cap** | `2^30` signatures / key | `2^64` signatures / key |
+| **Classical security (PQAI)** | **128-bit** (RPM proven `(q+264685)/2^127`) | **256-bit** |
+| **Quantum security (Grover)** | **64-bit** | **128-bit** (NIST Level 5) |
+| **Formal verification** | Lean 4 spec + RPM proof in `ethereum/EthLib` | Unstandardized Keccak-256 FIPS 205 instantiation |
 
-| Target | Execution Gas | Runtime Size | Notes |
+### Stopgap Contract Benchmarks
+
+| Contract / Method | Execution Gas | Runtime Size | Notes |
 | --- | ---: | ---: | --- |
-| `LeanSphincsVerifierContract.verify(bytes32,bytes32,bytes)` | **123,592 gas** (max valid) | **1,700 B** | Pure Yul verifier, compiles on both legacy solc & `--via-ir` |
-| `LeanSphincsVerifierContract.verifyRaw(bytes,bytes,bytes)` | **124,175 gas** (max valid) | **1,700 B** | Byte-slice API matching EthLib length checks |
-| `HybridPQAIAccount.isValidSignature` (ECDSA + `leanSPHINCS`) | **138,535 gas** | **3,539 B** | Dual secp256k1 low-`s` ECDSA + `leanSPHINCS` ERC-1271 check |
-| `HybridPQAIAccount.isValidSignature` (invalid ECDSA, fail-fast) | **13,535 gas** | **3,539 B** | Rejects bad ECDSA before running `leanSPHINCS` |
-| Reference C99 signer (`scripts/lean_sphincs_cli.c`) | **~165 ms / sig** | — | Zero-dependency C99, bit-for-bit identical to EthLib `sign_known_answer` |
+| `HybridPQAIAccount.isValidSignature` (ECDSA + `leanSPHINCS`) | **138,604 gas** | **3,539 B** | Dual EIP-2 low-`s` ECDSA + `leanSPHINCS` ERC-1271 check |
+| `HybridPQAIAccount.isValidSignature` (bad ECDSA, fail-fast) | **13,535 gas** | **3,539 B** | Aborts before running `leanSPHINCS` |
+| `HybridPQAISafeGuard` (`ERC-165 0xe6d7a83a`) | ~150k gas (`approveSafeTx`) | **5,147 B** | Blocks compromised M-of-N ECDSA drains & unauthorized `setGuard(0)` |
 
-### L1 Calldata & EIP-7623 Accounting
+**Takeaway:** For an immediate classical-ECDLP ("PQAI") emergency stopgap, `leanSPHINCS` (`n = 16`) is **~6x cheaper in execution gas**, **~4x smaller in calldata**, **1 storage slot**, **~7x faster to sign**, and **already formally verified in `ethereum/EthLib`**. For long-term full 128-bit quantum security (Grover), `SLH-DSA-Keccak-256s` (`n = 32`) is completely viable on the EVM today at ~742k execution gas (~1.22M total L1 gas with EIP-7623 calldata).
 
-A `leanSPHINCS` signature is **7,740 bytes** (`7,805` bytes with a 65-byte ECDSA signature in `HybridPQAIAccount`):
+## Two Drop-In Ways to Protect a Gnosis Safe Today
 
-- **Standard calldata gas** (assuming ~99.6% non-zero bytes): `7,740 × ~15.95 ≈ 123,500` gas (`~124,500` gas for dual sig).
-- **EIP-7623 calldata floor** (Pectra, `40 gas / non-zero byte`): `21,000 + 7,740 × 39.9 ≈ 330,000` gas floor for a standalone verification transaction with minimal other execution; when bundled inside a Safe / AA execution whose own execution gas exceeds ~185k, only the ~123.6k verification + ~123.5k standard calldata applies.
-- Total end-to-end L1 verification cost is **~270k–330k gas** (a fraction of a standard L1 block, and cents on L2s).
+1. **One-Transaction Guard (`HybridPQAISafeGuard.sol`) — Zero owner changes:**
+   - Deploy `HybridPQAISafeGuard(safe, pqPubKey)` and attach it via `Safe.setGuard(guard)` (implements Safe v1.4.1 ERC-165 `0xe6d7a83a`).
+   - Safe's existing ECDSA owners and UIs keep working unchanged, while **every** `execTransaction` (including `setGuard(0)`) is blocked unless `guard.approveSafeTx(safeTxHash, pqSig)` was submitted beforehand or atomically in a Multicall3 bundle.
+   - Accounts for Safe v1.3/v1.4 incrementing `safe.nonce` before invoking `guard.checkTransaction`.
+2. **Contract Owner (`HybridPQAIAccount.sol`) — Native Safe `v = 0` ERC-1271 owner:**
+   - Deploy `HybridPQAIAccount(ecdsaOwner, pqPubKey)` and add it as a Safe owner (`addOwnerWithThreshold` / `swapOwner`).
+   - Requires **both** valid low-`s` ECDSA and valid `leanSPHINCS` on `isValidSignature`.
+   - Includes `rotateEcdsaOwner(newOwner, pqSig)` so an exposed or compromised ECDSA key can be rotated in "bunker mode" using only the stateless `leanSPHINCS` key.
 
-## Architecture
+## Repository Layout
 
-- [`src/LeanSphincsVerifier.sol`](src/LeanSphincsVerifier.sol) — Yul-optimized library (`verify` and `verifyRaw`).
-  - Carries 16-byte digests left-aligned in the high 128 bits of 256-bit EVM words (raw `keccak256` / `calldataload` outputs) to eliminate shift/mask round-trips across all 515 hashes.
-  - Uses a single reusable 1,200-byte scratch allocation (`hBuf` + `tBuf`), branchless XOR-swap Merkle climbing shared by FORS and all 3 hypertree layers, and a 6-op SWAR 64-digit sum check for WOTS+C (`TARGET_SUM = 128`).
-  - Never reverts on invalid signatures or wrong lengths; returns `false`.
-- [`src/LeanSphincsVerifierContract.sol`](src/LeanSphincsVerifierContract.sol) — Stateless singleton external wrapper (`1,700` bytes runtime).
-- [`src/HybridPQAIAccount.sol`](src/HybridPQAIAccount.sol) — Drop-in **ERC-1271** hybrid ECDSA + `leanSPHINCS` stopgap contract:
-  - Can be added directly as a contract owner (`v = 0` ERC-1271 signature) of an existing Gnosis Safe multisig with zero Safe contract changes.
-  - `isValidSignature(hash, ecdsaSig || pqSig)` requires **both** a valid EIP-2 low-`s` ECDSA signature and a valid `leanSPHINCS` signature over `hash`.
-  - `rotateEcdsaOwner(newOwner, pqSig)` enables **bunker-mode ECDSA key rotation** authorized solely by the stateless `leanSPHINCS` key (domain-separated by `block.chainid`, `address(this)`, and `rotationNonce`) — allowing recovery even if the ECDSA key is exposed or compromised.
-  - `rotatePqPubKey(newPqPubKey, dualSig)` rotates the `leanSPHINCS` root when authorized by **both** current keys.
-- [`scripts/lean_sphincs_cli.c`](scripts/lean_sphincs_cli.c) — Zero-dependency C99 keygen & signer verified bit-for-bit against `ethereum/EthLib`'s `sign_known_answer` test vector.
-- [`scripts/sync_ethlib_vectors.py`](scripts/sync_ethlib_vectors.py) — Exports all 26 `verify` vectors from a local `ethereum/EthLib` checkout after verifying every file against `EthLib/tests/cryptography/sphincs/SHA256SUMS`.
+- [`src/LeanSphincsVerifier.sol`](src/LeanSphincsVerifier.sol) & [`src/LeanSphincsVerifierContract.sol`](src/LeanSphincsVerifierContract.sol) — Yul verifier for `ethereum/EthLib`'s `leanSPHINCS` (`n = 16`).
+- [`src/SlhDsaKeccak256sVerifier.sol`](src/SlhDsaKeccak256sVerifier.sol) & [`src/SlhDsaKeccak256sVerifierContract.sol`](src/SlhDsaKeccak256sVerifierContract.sol) — Yul verifier for `SLH-DSA-Keccak-256s` (`n = 32`).
+- [`src/HybridPQAIAccount.sol`](src/HybridPQAIAccount.sol) & [`src/interfaces/IERC1271.sol`](src/interfaces/IERC1271.sol) — ERC-1271 dual ECDSA + `leanSPHINCS` account with bunker-mode rotation.
+- [`src/HybridPQAISafeGuard.sol`](src/HybridPQAISafeGuard.sol) — Safe v1.3 / v1.4.1 `TransactionGuard` enforcing `leanSPHINCS` co-signatures.
+- [`scripts/lean_sphincs_cli.c`](scripts/lean_sphincs_cli.c) — Zero-dependency C99 `leanSPHINCS` keygen/signer (verified bit-for-bit against EthLib `sign_known_answer`).
+- [`scripts/slh_dsa_256s_cli.c`](scripts/slh_dsa_256s_cli.c) — Zero-dependency C99 `SLH-DSA-Keccak-256s` keygen/signer.
+- [`scripts/sync_ethlib_vectors.py`](scripts/sync_ethlib_vectors.py) — SHA-256-verifies and exports all 26 `ethereum/EthLib` KAT verify vectors into [`test/vectors/ethlib_verify.json`](test/vectors/ethlib_verify.json).
+- [`test/`](test/) — 24 Foundry tests (KATs, 1,280 fuzz runs, end-to-end key rotation, Safe v1.4.1 guard & `v = 0` harness).
 
-## Parameters & Security Caveats
-
-| Parameter | Value |
-| --- | --- |
-| Hash function | Ethereum `keccak256` (`n = 16` bytes truncated output) |
-| Public key (`PK.seed \|\| PK.root`) | `32` bytes (1 EVM slot) |
-| Message | `32` bytes (`bytes32` digest) |
-| Signature size | `7,740` bytes |
-| FORS | `k = 24` trees, height `a = 10` (`4,224` bytes) |
-| Hypertree | `d = 3` layers, heights `(8, 8, 10)`, total height `H = 26` |
-| WOTS+C | `w = 4` (2-bit digits), `v = 64` chains, target sum `T = 128` (`64` chain steps/layer) |
-| Signature lifetime | At most **`2^30` signatures** per key (FORS reuse bound) |
-| Proven security | `(q + 264,685) / 2^127` in RPM (~128-bit classical / ~64-bit Grover quantum) |
-
-**Important security notes:**
-1. **128-bit classical / 64-bit Grover parameter set:** `leanSPHINCS` uses `n = 16` bytes (`128`-bit digests), giving ~128-bit classical security against classical ECDLP/AI breaks (PQAI threat model) and ~64-bit quantum preimage security under idealized Grover. For full 128-bit post-quantum NIST Level 5, a 32-byte (`n = 32`) parameter set would be required at ~2x signature size.
-2. **Signature cap:** Never sign more than `2^30` messages under one `leanSPHINCS` key; rotate via `rotatePqPubKey` well before that limit.
-3. **Hybrid stopgap:** `HybridPQAIAccount` enforces `ECDSA AND leanSPHINCS` on `isValidSignature` so migrating to `leanSPHINCS` never weakens classical security relative to ECDSA alone.
-
-## Quickstart & Verification
+## Quickstart
 
 ```bash
-# Run all 17 test suites (all 26 EthLib KAT vectors + 1,024 fuzz runs + hybrid account E2E)
+# Run all 24 tests with gas report (legacy solc)
 forge test -vv --gas-report
 
 # Also verify under --via-ir
 FOUNDRY_PROFILE=ir forge test
 
-# Build & check bytecode sizes
+# Inspect exact contract bytecode sizes
 forge build --sizes
 
-# Compile & run the zero-dependency C99 reference keygen/signer
+# Compile zero-dependency C99 signers
 cc -O3 -std=c99 -Wall -Wextra scripts/lean_sphincs_cli.c -o /tmp/lean_sphincs_cli
-/tmp/lean_sphincs_cli keygen 0x0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186
-/tmp/lean_sphincs_cli sign   0x0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186 \
-                             0x030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc
+cc -O3 -std=c99 -Wall -Wextra scripts/slh_dsa_256s_cli.c -o /tmp/slh_dsa_256s_cli
 ```
 
 ## License
