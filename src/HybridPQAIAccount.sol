@@ -30,6 +30,11 @@ contract HybridPQAIAccount is IERC1271 {
     uint256 internal constant SECP256K1_N_DIV_2 =
         0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
 
+    /// @notice Domain-separation typehash for `isValidSignature` (prevents cross-domain
+    ///         confusion with `rotateEcdsaOwner` / `rotatePqPubKey` and cross-chain/account replay).
+    bytes32 public constant ERC1271_TYPEHASH =
+        keccak256("HybridPQAIAccount.ERC1271(uint256 chainId,address account,bytes32 hash)");
+
     /// @notice Domain-separation typehash for `rotateEcdsaOwner`.
     bytes32 public constant ROTATE_ECDSA_TYPEHASH =
         keccak256("HybridPQAIAccount.RotateEcdsaOwner(uint256 chainId,address account,uint256 nonce,address newOwner)");
@@ -64,13 +69,22 @@ contract HybridPQAIAccount is IERC1271 {
 
     /// @inheritdoc IERC1271
     /// @dev Expects `signature` to be 7,805 bytes: `r (32B) || s (32B) || v (1B) || leanSphincsSig (7,740B)`.
+    ///      Both ECDSA and `leanSPHINCS` sign `erc1271Digest(hash)` (bound to `block.chainid`,
+    ///      `address(this)`, and `ERC1271_TYPEHASH`), preventing cross-domain signature confusion
+    ///      with `rotateEcdsaOwner` / `rotatePqPubKey` as well as cross-chain/cross-account replay.
     ///      Checks ECDSA first (fail-fast ~3k gas) before verifying `leanSPHINCS` (~123k gas).
     ///      Never reverts on malformed or invalid signatures; returns `0xffffffff` instead.
     function isValidSignature(bytes32 hash, bytes calldata signature) external view override returns (bytes4) {
         if (signature.length != DUAL_SIG_SIZE) return ERC1271_INVALID;
-        if (!_verifyEcdsa(hash, signature)) return ERC1271_INVALID;
-        if (!_verifyPq(hash, signature[65:])) return ERC1271_INVALID;
+        bytes32 digest = erc1271Digest(hash);
+        if (!_verifyEcdsa(digest, signature)) return ERC1271_INVALID;
+        if (!_verifyPq(digest, signature[65:])) return ERC1271_INVALID;
         return ERC1271_MAGIC_VALUE;
+    }
+
+    /// @notice Computes the domain-separated 32-byte digest signed for ERC-1271 `isValidSignature`.
+    function erc1271Digest(bytes32 hash) public view returns (bytes32) {
+        return keccak256(abi.encode(ERC1271_TYPEHASH, block.chainid, address(this), hash));
     }
 
     /// @notice Computes the domain-separated 32-byte digest signed for `rotateEcdsaOwner`.

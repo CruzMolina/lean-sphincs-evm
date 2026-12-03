@@ -144,6 +144,9 @@ contract SafeIntegrationTest is Test {
 
     uint256 internal constant ECDSA_PK1 = 0xA11CE;
 
+    address internal safeDeployer;
+    address internal guardDeployer;
+    address internal hybridDeployer;
     address internal safeAddr;
     address internal guardAddr;
     address internal hybridOwnerAddr;
@@ -156,6 +159,9 @@ contract SafeIntegrationTest is Test {
 
     function setUp() public {
         string memory json = vm.readFile("test/vectors/safe_integration.json");
+        safeDeployer = json.readAddress(".safeDeployer");
+        guardDeployer = json.readAddress(".guardDeployer");
+        hybridDeployer = json.readAddress(".hybridDeployer");
         safeAddr = json.readAddress(".safe");
         guardAddr = json.readAddress(".guard");
         hybridOwnerAddr = json.readAddress(".hybridOwner");
@@ -173,8 +179,9 @@ contract SafeIntegrationTest is Test {
     }
 
     function test_safeGuardErc165MatchesSafeV141() public {
-        deployCodeTo("HybridPQAISafeGuard.sol:HybridPQAISafeGuard", abi.encode(safeAddr, pqPubKey1), guardAddr);
-        HybridPQAISafeGuard guard = HybridPQAISafeGuard(guardAddr);
+        vm.prank(guardDeployer);
+        HybridPQAISafeGuard guard = new HybridPQAISafeGuard(safeAddr, pqPubKey1);
+        assertEq(address(guard), guardAddr);
 
         assertEq(type(IBaseTransactionGuard).interfaceId, bytes4(0xe6d7a83a));
         assertTrue(guard.supportsInterface(0xe6d7a83a));
@@ -184,13 +191,15 @@ contract SafeIntegrationTest is Test {
 
     function test_safeGuardBlocksCompromisedEcdsaAndAllowsPqApprovedTx() public {
         // Deploy MockSafeV141 owned by classical ECDSA owner1, funded with 2 ETH
-        deployCodeTo("SafeIntegration.t.sol:MockSafeV141", abi.encode(ecdsaOwner1), safeAddr);
-        MockSafeV141 safe = MockSafeV141(payable(safeAddr));
+        vm.prank(safeDeployer);
+        MockSafeV141 safe = new MockSafeV141(ecdsaOwner1);
+        assertEq(address(safe), safeAddr);
         vm.deal(safeAddr, 2 ether);
 
         // Deploy & attach HybridPQAISafeGuard via Safe.setGuard
-        deployCodeTo("HybridPQAISafeGuard.sol:HybridPQAISafeGuard", abi.encode(safeAddr, pqPubKey1), guardAddr);
-        HybridPQAISafeGuard guard = HybridPQAISafeGuard(guardAddr);
+        vm.prank(guardDeployer);
+        HybridPQAISafeGuard guard = new HybridPQAISafeGuard(safeAddr, pqPubKey1);
+        assertEq(address(guard), guardAddr);
         vm.prank(safeAddr);
         safe.setGuard(guardAddr);
 
@@ -248,17 +257,18 @@ contract SafeIntegrationTest is Test {
 
     function test_safeErc1271V0ContractSignatureWithHybridPQAIAccount() public {
         // Deploy HybridPQAIAccount as the Safe's contract owner
-        deployCodeTo(
-            "HybridPQAIAccount.sol:HybridPQAIAccount", abi.encode(ecdsaOwner1, pqPubKey1), hybridOwnerAddr
-        );
-        deployCodeTo("SafeIntegration.t.sol:MockSafeV141", abi.encode(hybridOwnerAddr), safeAddr);
-        MockSafeV141 safe = MockSafeV141(payable(safeAddr));
+        vm.prank(hybridDeployer);
+        HybridPQAIAccount hybridOwner = new HybridPQAIAccount(ecdsaOwner1, pqPubKey1);
+        assertEq(address(hybridOwner), hybridOwnerAddr);
+
+        vm.prank(safeDeployer);
+        MockSafeV141 safe = new MockSafeV141(hybridOwnerAddr);
+        assertEq(address(safe), safeAddr);
         vm.deal(safeAddr, 2 ether);
 
-        // Encode Safe v1.4.1 v=0 contract signature:
-        //   static part (65B): abi.encodePacked(uint256(uint160(hybridOwner)), uint256(65), uint8(0))
-        //   dynamic part:      abi.encodePacked(uint256(dualSig.length), dualSig)
-        bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK1, tx0Hash), pqSigErc1271Tx0);
+        // Encode Safe v1.4.1 v=0 contract signature (ECDSA + leanSPHINCS over domain-separated erc1271Digest):
+        bytes32 erc1271Digest = hybridOwner.erc1271Digest(tx0Hash);
+        bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK1, erc1271Digest), pqSigErc1271Tx0);
         bytes memory safeV0Sig = abi.encodePacked(
             bytes32(uint256(uint160(hybridOwnerAddr))),
             bytes32(uint256(65)),

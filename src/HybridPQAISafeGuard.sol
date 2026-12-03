@@ -61,6 +61,10 @@ interface IBaseTransactionGuard {
 ///      - Note on Safe nonce ordering: in Safe v1.3.0 and v1.4.1, `execTransaction` increments
 ///        `safe.nonce` BEFORE calling `guard.checkTransaction(...)`, so `checkTransaction`
 ///        recomputes `safeTxHash` using `ISafeMinimal(safe).nonce() - 1`.
+///      - SECURITY WARNING (Safe Modules): Gnosis Safe's `TransactionGuard` (`setGuard`) ONLY
+///        intercepts `execTransaction` — it does NOT intercept `execTransactionFromModule`.
+///        If the Safe has any enabled module controlled by ECDSA keys, that module bypasses this
+///        guard unless disabled or paired with a Safe v1.4.1 `ModuleGuard` (`setModuleGuard`).
 contract HybridPQAISafeGuard is IBaseTransactionGuard {
     /// @notice ERC-165 interface ID for `IERC165`.
     bytes4 public constant IERC165_INTERFACE_ID = 0x01ffc9a7;

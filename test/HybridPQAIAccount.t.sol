@@ -4,7 +4,6 @@ pragma solidity ^0.8.24;
 import {Test, console2} from "forge-std/Test.sol";
 import {stdJson} from "forge-std/StdJson.sol";
 import {HybridPQAIAccount} from "../src/HybridPQAIAccount.sol";
-import {LeanSphincsVerifier} from "../src/LeanSphincsVerifier.sol";
 
 contract HybridPQAIAccountTest is Test {
     using stdJson for string;
@@ -15,7 +14,9 @@ contract HybridPQAIAccountTest is Test {
         0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
 
     HybridPQAIAccount internal account;
-    address internal accountAddr;
+    address internal deployer;
+    address internal expectedAccountAddr;
+    address internal attacker;
     address internal owner1;
     address internal owner2;
     bytes32 internal pqPubKey1;
@@ -26,10 +27,13 @@ contract HybridPQAIAccountTest is Test {
     bytes internal pqSigRotateEcdsa;
     bytes internal pqSigRotatePq;
     bytes internal pqSigMsg2;
+    bytes internal pqSigConfusedErc1271;
 
     function setUp() public {
         string memory json = vm.readFile("test/vectors/hybrid_account.json");
-        accountAddr = json.readAddress(".account");
+        deployer = json.readAddress(".deployer");
+        expectedAccountAddr = json.readAddress(".account");
+        attacker = json.readAddress(".attacker");
         owner1 = json.readAddress(".ecdsaOwner1");
         owner2 = json.readAddress(".ecdsaOwner2");
         pqPubKey1 = json.readBytes32(".pqPubKey1");
@@ -40,13 +44,15 @@ contract HybridPQAIAccountTest is Test {
         pqSigRotateEcdsa = json.readBytes(".pqSigRotateEcdsa");
         pqSigRotatePq = json.readBytes(".pqSigRotatePq");
         pqSigMsg2 = json.readBytes(".pqSigMsg2");
+        pqSigConfusedErc1271 = json.readBytes(".pqSigConfusedErc1271");
 
         assertEq(vm.addr(ECDSA_PK1), owner1, "owner1 mismatch");
         assertEq(vm.addr(ECDSA_PK2), owner2, "owner2 mismatch");
         assertEq(block.chainid, 31337, "expected default Foundry chainid 31337");
 
-        deployCodeTo("HybridPQAIAccount.sol:HybridPQAIAccount", abi.encode(owner1, pqPubKey1), accountAddr);
-        account = HybridPQAIAccount(accountAddr);
+        vm.prank(deployer);
+        account = new HybridPQAIAccount(owner1, pqPubKey1);
+        assertEq(address(account), expectedAccountAddr, "CREATE address mismatch");
     }
 
     function _signEcdsa(uint256 pk, bytes32 digest) internal pure returns (bytes memory) {
@@ -63,7 +69,8 @@ contract HybridPQAIAccountTest is Test {
     }
 
     function test_isValidSignatureDualSuccess() public view {
-        bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK1, txHash1), pqSigMsg1);
+        bytes32 digest = account.erc1271Digest(txHash1);
+        bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK1, digest), pqSigMsg1);
 
         uint256 g0 = gasleft();
         bytes4 magic = account.isValidSignature(txHash1, dualSig);
@@ -73,29 +80,57 @@ contract HybridPQAIAccountTest is Test {
         console2.log("HybridPQAIAccount.isValidSignature (ECDSA + leanSPHINCS) gas:", gasUsed);
     }
 
+    function test_crossDomainConfusionErc1271CannotRotateEcdsa() public {
+        // Suppose a malicious dApp tricks the signer into ERC-1271-signing a raw hash
+        // that equals `account.rotateEcdsaDigest(attacker, 0)`.
+        bytes32 maliciousHash = account.rotateEcdsaDigest(attacker, 0);
+        bytes32 erc1271Wrapped = account.erc1271Digest(maliciousHash);
+        bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK1, erc1271Wrapped), pqSigConfusedErc1271);
+
+        // The ERC-1271 signature itself is valid for `maliciousHash`...
+        assertEq(account.isValidSignature(maliciousHash, dualSig), account.ERC1271_MAGIC_VALUE());
+
+        // ...but extracting `pqSigConfusedErc1271` and passing it to `rotateEcdsaOwner` MUST REVERT
+        // because `isValidSignature` domain-separates with `ERC1271_TYPEHASH`!
+        vm.expectRevert(HybridPQAIAccount.InvalidPqSignature.selector);
+        account.rotateEcdsaOwner(attacker, pqSigConfusedErc1271);
+        assertEq(account.ecdsaOwner(), owner1);
+    }
+
+    function test_isValidSignatureRejectsCrossChainReplay() public {
+        bytes32 digestOn31337 = account.erc1271Digest(txHash1);
+        bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK1, digestOn31337), pqSigMsg1);
+        assertEq(account.isValidSignature(txHash1, dualSig), account.ERC1271_MAGIC_VALUE());
+
+        vm.chainId(1);
+        assertEq(account.isValidSignature(txHash1, dualSig), bytes4(0xffffffff));
+    }
+
     function test_isValidSignatureRejectsValidEcdsaWithBadPq() public view {
+        bytes32 digest = account.erc1271Digest(txHash1);
         bytes memory badPq = bytes.concat(pqSigMsg1);
         badPq[42] = bytes1(uint8(badPq[42]) ^ 0x01);
-        bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK1, txHash1), badPq);
+        bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK1, digest), badPq);
 
         assertEq(account.isValidSignature(txHash1, dualSig), bytes4(0xffffffff));
     }
 
     function test_isValidSignatureRejectsValidPqWithWrongEcdsaFailFast() public view {
-        bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK2, txHash1), pqSigMsg1);
+        bytes32 digest = account.erc1271Digest(txHash1);
+        bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK2, digest), pqSigMsg1);
 
         uint256 g0 = gasleft();
         bytes4 magic = account.isValidSignature(txHash1, dualSig);
         uint256 gasUsed = g0 - gasleft();
 
         assertEq(magic, bytes4(0xffffffff));
-        // Fail-fast ECDSA check should abort well under 25k gas without running leanSPHINCS!
         assertLt(gasUsed, 25_000, "ECDSA failure should fail fast before running leanSPHINCS");
         console2.log("HybridPQAIAccount.isValidSignature fail-fast bad ECDSA gas:", gasUsed);
     }
 
     function test_isValidSignatureRejectsHighSEcdsaMalleability() public view {
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(ECDSA_PK1, txHash1);
+        bytes32 digest = account.erc1271Digest(txHash1);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(ECDSA_PK1, digest);
         uint8 malleableV = v == 27 ? 28 : 27;
         bytes32 highS = bytes32(SECP256K1_N - uint256(s));
         bytes memory malleableDualSig = bytes.concat(abi.encodePacked(r, highS, malleableV), pqSigMsg1);
@@ -104,7 +139,8 @@ contract HybridPQAIAccountTest is Test {
     }
 
     function test_isValidSignatureRejectsEcdsaOnlyOrPqOnly() public view {
-        assertEq(account.isValidSignature(txHash1, _signEcdsa(ECDSA_PK1, txHash1)), bytes4(0xffffffff));
+        bytes32 digest = account.erc1271Digest(txHash1);
+        assertEq(account.isValidSignature(txHash1, _signEcdsa(ECDSA_PK1, digest)), bytes4(0xffffffff));
         assertEq(account.isValidSignature(txHash1, pqSigMsg1), bytes4(0xffffffff));
     }
 
@@ -121,12 +157,13 @@ contract HybridPQAIAccountTest is Test {
         vm.expectRevert(HybridPQAIAccount.InvalidPqSignature.selector);
         account.rotateEcdsaOwner(owner2, pqSigRotateEcdsa);
 
+        bytes32 digest1 = account.erc1271Digest(txHash1);
         // Old ECDSA owner1 is now rejected even with valid PQ sig
-        bytes memory oldDual = bytes.concat(_signEcdsa(ECDSA_PK1, txHash1), pqSigMsg1);
+        bytes memory oldDual = bytes.concat(_signEcdsa(ECDSA_PK1, digest1), pqSigMsg1);
         assertEq(account.isValidSignature(txHash1, oldDual), bytes4(0xffffffff));
 
         // New ECDSA owner2 + existing PQ key1 succeeds!
-        bytes memory rotatedDual = bytes.concat(_signEcdsa(ECDSA_PK2, txHash1), pqSigMsg1);
+        bytes memory rotatedDual = bytes.concat(_signEcdsa(ECDSA_PK2, digest1), pqSigMsg1);
         assertEq(account.isValidSignature(txHash1, rotatedDual), account.ERC1271_MAGIC_VALUE());
 
         // Step 2: Rotate PQ pubkey from pqPubKey1 -> pqPubKey2 (requires BOTH owner2 ECDSA + pqPubKey1)
@@ -149,7 +186,8 @@ contract HybridPQAIAccountTest is Test {
         // Step 3: Old PQ key1 is now rejected; new owner2 + new pqPubKey2 verifies fresh txHash2!
         assertEq(account.isValidSignature(txHash1, rotatedDual), bytes4(0xffffffff));
 
-        bytes memory freshDual = bytes.concat(_signEcdsa(ECDSA_PK2, txHash2), pqSigMsg2);
+        bytes32 digest2 = account.erc1271Digest(txHash2);
+        bytes memory freshDual = bytes.concat(_signEcdsa(ECDSA_PK2, digest2), pqSigMsg2);
         assertEq(account.isValidSignature(txHash2, freshDual), account.ERC1271_MAGIC_VALUE());
     }
 
