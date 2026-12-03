@@ -5,7 +5,12 @@ import {Test, console2} from "forge-std/Test.sol";
 import {stdJson} from "forge-std/StdJson.sol";
 import {HybridPQAIAccount} from "../src/HybridPQAIAccount.sol";
 import {IERC1271} from "../src/interfaces/IERC1271.sol";
-import {HybridPQAISafeGuard, IBaseTransactionGuard, ISafeMinimal} from "../src/HybridPQAISafeGuard.sol";
+import {
+    HybridPQAISafeGuard,
+    IBaseTransactionGuard,
+    IModuleGuard,
+    ISafeMinimal
+} from "../src/HybridPQAISafeGuard.sol";
 
 /// @notice Minimal Gnosis Safe v1.4.1 harness reproducing exact EIP-712 hashing,
 ///         nonce increment before `guard.checkTransaction`, ERC-165 guard validation,
@@ -19,6 +24,8 @@ contract MockSafeV141 is ISafeMinimal {
 
     address public owner;
     address public guard;
+    address public moduleGuard;
+    mapping(address => bool) public modules;
     uint256 public override nonce;
 
     constructor(address _owner) {
@@ -26,6 +33,11 @@ contract MockSafeV141 is ISafeMinimal {
     }
 
     receive() external payable {}
+
+    function enableModule(address module) external {
+        require(msg.sender == address(this), "GS031");
+        modules[module] = true;
+    }
 
     function setGuard(address _guard) external {
         require(msg.sender == address(this), "GS031");
@@ -36,6 +48,34 @@ contract MockSafeV141 is ISafeMinimal {
             );
         }
         guard = _guard;
+    }
+
+    function setModuleGuard(address _moduleGuard) external {
+        require(msg.sender == address(this), "GS031");
+        if (_moduleGuard != address(0)) {
+            require(
+                HybridPQAISafeGuard(_moduleGuard).supportsInterface(type(IModuleGuard).interfaceId),
+                "GS301"
+            );
+        }
+        moduleGuard = _moduleGuard;
+    }
+
+    function execTransactionFromModule(address to, uint256 value, bytes memory data, Operation operation)
+        external
+        returns (bool success)
+    {
+        require(modules[msg.sender], "GS104");
+        bytes32 moduleTxHash;
+        if (moduleGuard != address(0)) {
+            moduleTxHash = IModuleGuard(moduleGuard).checkModuleTransaction(to, value, data, operation, msg.sender);
+        }
+        require(operation == Operation.Call, "only call in harness");
+        (success,) = to.call{value: value}(data);
+        require(success, "module exec failed");
+        if (moduleGuard != address(0)) {
+            IModuleGuard(moduleGuard).checkAfterModuleExecution(moduleTxHash, success);
+        }
     }
 
     function domainSeparator() public view returns (bytes32) {
@@ -150,11 +190,14 @@ contract SafeIntegrationTest is Test {
     address internal safeAddr;
     address internal guardAddr;
     address internal hybridOwnerAddr;
+    address internal moduleAddr;
     address internal recipient;
     address internal ecdsaOwner1;
     bytes32 internal pqPubKey1;
     bytes32 internal tx0Hash;
+    bytes32 internal moduleTx0Hash;
     bytes internal pqSigGuardTx0;
+    bytes internal pqSigModuleTx0;
     bytes internal pqSigErc1271Tx0;
 
     function setUp() public {
@@ -165,11 +208,14 @@ contract SafeIntegrationTest is Test {
         safeAddr = json.readAddress(".safe");
         guardAddr = json.readAddress(".guard");
         hybridOwnerAddr = json.readAddress(".hybridOwner");
+        moduleAddr = json.readAddress(".module");
         recipient = json.readAddress(".recipient");
         ecdsaOwner1 = json.readAddress(".ecdsaOwner1");
         pqPubKey1 = json.readBytes32(".pqPubKey1");
         tx0Hash = json.readBytes32(".tx0Hash");
+        moduleTx0Hash = json.readBytes32(".moduleTx0Hash");
         pqSigGuardTx0 = json.readBytes(".pqSigGuardTx0");
+        pqSigModuleTx0 = json.readBytes(".pqSigModuleTx0");
         pqSigErc1271Tx0 = json.readBytes(".pqSigErc1271Tx0");
     }
 
@@ -184,9 +230,57 @@ contract SafeIntegrationTest is Test {
         assertEq(address(guard), guardAddr);
 
         assertEq(type(IBaseTransactionGuard).interfaceId, bytes4(0xe6d7a83a));
+        assertEq(type(IModuleGuard).interfaceId, bytes4(0x58401ed8));
         assertTrue(guard.supportsInterface(0xe6d7a83a));
+        assertTrue(guard.supportsInterface(0x58401ed8));
         assertTrue(guard.supportsInterface(0x01ffc9a7));
         assertFalse(guard.supportsInterface(0xffffffff));
+    }
+
+    function test_safeModuleGuardBlocksUnauthorizedModuleAndAllowsPqApproved() public {
+        vm.prank(safeDeployer);
+        MockSafeV141 safe = new MockSafeV141(ecdsaOwner1);
+        assertEq(address(safe), safeAddr);
+        vm.deal(safeAddr, 2 ether);
+
+        vm.prank(guardDeployer);
+        HybridPQAISafeGuard guard = new HybridPQAISafeGuard(safeAddr, pqPubKey1);
+        assertEq(address(guard), guardAddr);
+
+        // Enable module and attach guard as BOTH TransactionGuard and ModuleGuard
+        vm.startPrank(safeAddr);
+        safe.enableModule(moduleAddr);
+        safe.setGuard(guardAddr);
+        safe.setModuleGuard(guardAddr);
+        vm.stopPrank();
+
+        bytes32 computedModHash =
+            guard.computeModuleTxHash(recipient, 0.5 ether, "", ISafeMinimal.Operation.Call, moduleAddr, 0);
+        assertEq(computedModHash, moduleTx0Hash);
+
+        // 1. Compromised module tries execTransactionFromModule WITHOUT leanSPHINCS approval -> REVERTS!
+        vm.prank(moduleAddr);
+        vm.expectRevert(abi.encodeWithSelector(HybridPQAISafeGuard.ModuleTxNotPqApproved.selector, moduleTx0Hash));
+        safe.execTransactionFromModule(recipient, 0.5 ether, "", ISafeMinimal.Operation.Call);
+
+        // 2. Operator submits leanSPHINCS approval via approveModuleTx -> SUCCEEDS!
+        bytes memory modSig = pqSigModuleTx0;
+        guard.approveModuleTx(moduleTx0Hash, modSig);
+        assertTrue(guard.approvedModuleTx(moduleTx0Hash));
+
+        uint256 balBefore = recipient.balance;
+        vm.prank(moduleAddr);
+        assertTrue(safe.execTransactionFromModule(recipient, 0.5 ether, "", ISafeMinimal.Operation.Call));
+        assertEq(recipient.balance - balBefore, 0.5 ether);
+        assertEq(guard.moduleNonce(), 1);
+        assertFalse(guard.approvedModuleTx(moduleTx0Hash));
+
+        // 3. Replaying the same module call now fails because moduleNonce advanced to 1!
+        bytes32 nextModHash =
+            guard.computeModuleTxHash(recipient, 0.5 ether, "", ISafeMinimal.Operation.Call, moduleAddr, 1);
+        vm.prank(moduleAddr);
+        vm.expectRevert(abi.encodeWithSelector(HybridPQAISafeGuard.ModuleTxNotPqApproved.selector, nextModHash));
+        safe.execTransactionFromModule(recipient, 0.5 ether, "", ISafeMinimal.Operation.Call);
     }
 
     function test_safeGuardBlocksCompromisedEcdsaAndAllowsPqApprovedTx() public {

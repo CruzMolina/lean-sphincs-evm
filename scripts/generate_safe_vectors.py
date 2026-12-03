@@ -20,6 +20,7 @@ CHAIN_ID = 31337
 SAFE_DEPLOYER = "0x5AFE000000000000000000000000000000000010"
 GUARD_DEPLOYER = "0x60A2D00000000000000000000000000000000020"
 HYBRID_DEPLOYER = "0x2026000000000000000000000000000000000030"
+MODULE_ADDR = "0x00000000000000000000000000000000000010D1"
 RECIPIENT = "0x000000000000000000000000000000000000dEaD"
 
 SEED1 = "0x0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186"
@@ -116,6 +117,48 @@ def main() -> None:
         )
     )
 
+    # Safe v1.4.1 ModuleGuard approval digest for module tx 0 (send 0.5 ether to RECIPIENT)
+    module_tx_typehash = sh(
+        CAST,
+        "keccak",
+        "HybridPQAISafeGuard.ModuleTx(uint256 chainId,address guard,address safe,address to,uint256 value,bytes32 dataHash,uint8 operation,address module,uint256 moduleNonce)",
+    )
+    approve_module_typehash = sh(
+        CAST,
+        "keccak",
+        "HybridPQAISafeGuard.ApproveModuleTx(uint256 chainId,address guard,address safe,bytes32 moduleTxHash)",
+    )
+    empty_data_hash = keccak_hex("0x")
+    module_tx0_hash = keccak_hex(
+        sh(
+            CAST,
+            "abi-encode",
+            "f(bytes32,uint256,address,address,address,uint256,bytes32,uint8,address,uint256)",
+            module_tx_typehash,
+            str(CHAIN_ID),
+            guard_addr,
+            safe_addr,
+            RECIPIENT,
+            str(5 * 10**17),
+            empty_data_hash,
+            "0",
+            MODULE_ADDR,
+            "0",
+        )
+    )
+    approve_module_digest = keccak_hex(
+        sh(
+            CAST,
+            "abi-encode",
+            "f(bytes32,uint256,address,address,bytes32)",
+            approve_module_typehash,
+            str(CHAIN_ID),
+            guard_addr,
+            safe_addr,
+            module_tx0_hash,
+        )
+    )
+
     out = {
         "safeDeployer": SAFE_DEPLOYER,
         "guardDeployer": GUARD_DEPLOYER,
@@ -123,13 +166,16 @@ def main() -> None:
         "safe": safe_addr,
         "guard": guard_addr,
         "hybridOwner": hybrid_owner_addr,
+        "module": MODULE_ADDR,
         "recipient": RECIPIENT,
         "ecdsaOwner1": owner1,
         "pqPubKey1": pq_pk1,
         "tx0Hash": tx0_hash,
+        "moduleTx0Hash": module_tx0_hash,
         "guardApproveDigest": approve_digest,
         "erc1271Tx0Digest": erc1271_tx0_digest,
         "pqSigGuardTx0": sh(CLI_BIN, "sign", SEED1, approve_digest),
+        "pqSigModuleTx0": sh(CLI_BIN, "sign", SEED1, approve_module_digest),
         "pqSigErc1271Tx0": sh(CLI_BIN, "sign", SEED1, erc1271_tx0_digest),
     }
     out_path = ROOT / "test" / "vectors" / "safe_integration.json"
