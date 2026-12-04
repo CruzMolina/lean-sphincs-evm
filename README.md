@@ -15,8 +15,8 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 hybrid ECDSA stopgaps
 
 | Metric | `leanSPHINCS` (`n = 16`) | `SLH-DSA-Keccak-256s` (`n = 32`) |
 | --- | ---: | ---: |
-| **Execution gas (`verify`, `pure`)** | **123,592 gas** (max valid) | **559,395 gas** median / **585,672** max |
-| **Verifier runtime bytecode** | **1,700 B** (`1,728` initcode) | **1,266 B** (`1,294` initcode) |
+| **Execution gas (`verify`, `pure`)** | **114,556 gas** (max valid) | **559,395 gas** median / **585,672** max |
+| **Verifier runtime bytecode** | **1,867 B** (`1,895` initcode) | **1,266 B** (`1,294` initcode) |
 | **Public key size** | **32 B** (1 EVM slot) | **64 B** (2 EVM slots) |
 | **Signature size** | **7,740 B** | **29,792 B** |
 | **Std L1 calldata gas (~15.95/B)** | **~123,500 gas** | **~475,200 gas** |
@@ -34,12 +34,12 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 hybrid ECDSA stopgaps
 
 | Contract / Method | Gas (`--gas-report`) | Runtime Size | Notes |
 | --- | ---: | ---: | --- |
-| `HybridPQAIAccount.isValidSignature` (ECDSA + `leanSPHINCS`) | **132,295 gas** (view exec) | **3,823 B** | Domain-separated `erc1271Digest(hash)` + EIP-2 low-`s` ECDSA + `leanSPHINCS` (`15,738` fail-fast on bad ECDSA) |
-| `HybridPQAIAccount.rotateEcdsaOwner` | **300,549 gas** (tx incl. calldata) | **3,823 B** | Bunker-mode ECDSA rotation authorized by `leanSPHINCS` alone (incl. 21k base + 7,740B std calldata) |
-| `HybridPQAIAccount.rotatePqPubKey` | **288,649 gas** (tx incl. calldata) | **3,823 B** | Dual-authorized PQ rotation (incl. 21k base + 7,805B std calldata) |
-| `HybridPQAISafeGuard.approveSafeTx` | **294,550 gas** (tx incl. calldata) | **6,705 B** | Verifies `leanSPHINCS` + writes approval slot for `execTransaction` (incl. 21k base + 7,740B std calldata) |
-| `HybridPQAISafeGuard.approveModuleTx` | **294,563 gas** (tx incl. calldata) | **6,705 B** | Verifies `leanSPHINCS` + writes approval slot for `execTransactionFromModule` (monotonic `moduleNonce`) |
-| `HybridPQAI7702.isValidSignature` (delegated EOA) | **141,922 gas** (view call) | **5,974 B** | ERC-7201 storage, dual EOA ECDSA + `leanSPHINCS` over `erc1271Digest(hash)` |
+| `HybridPQAIAccount.isValidSignature` (ECDSA + `leanSPHINCS`) | **123,037 gas** (view exec) | **3,990 B** | Domain-separated `erc1271Digest(hash)` + EIP-2 low-`s` ECDSA + `leanSPHINCS` (`15,738` fail-fast on bad ECDSA) |
+| `HybridPQAIAccount.rotateEcdsaOwner` | **331k gas** (tx, EIP-7623 floor) | **3,990 B** | Bunker-mode ECDSA rotation authorized by `leanSPHINCS` alone (7,740B calldata hits Pectra EIP-7623 floor) |
+| `HybridPQAIAccount.rotatePqPubKey` | **334k gas** (tx, EIP-7623 floor) | **3,990 B** | Dual-authorized PQ rotation (7,805B calldata hits Pectra EIP-7623 floor) |
+| `HybridPQAISafeGuard.approveSafeTx` | **331,550 gas** (tx, EIP-7623 floor) | **6,826 B** | Verifies `leanSPHINCS` + writes approval slot for `execTransaction` (Prague/Pectra EIP-7623 floor) |
+| `HybridPQAISafeGuard.approveModuleTx` | **331,760 gas** (tx, EIP-7623 floor) | **6,826 B** | Verifies `leanSPHINCS` + writes approval slot for `execTransactionFromModule` (monotonic `moduleNonce`) |
+| `HybridPQAI7702.isValidSignature` (delegated EOA) | **132,792 gas** (view call) | **6,269 B** | ERC-7201 storage, dual EOA ECDSA + `leanSPHINCS` over `erc1271Digest(hash)` |
 
 *Note: Foundry's `--gas-report` reports execution-only gas for `view`/`pure` functions (`verify`, `isValidSignature`) and full transaction gas (21,000 intrinsic + standard calldata gas + execution) for state-changing calls (`approveSafeTx`, `approveModuleTx`, `rotateEcdsaOwner`, `rotatePqPubKey`). On post-Pectra L1, EIP-7623 imposes a ~330k calldata floor on standalone 7,740B transactions.*
 
