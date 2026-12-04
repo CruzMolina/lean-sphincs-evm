@@ -9,7 +9,7 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 / v1.5.0 hybrid ECDSA
    - [`HybridPQAIAccount.sol`](src/HybridPQAIAccount.sol): ERC-1271 `v = 0` Safe contract owner enforcing `ECDSA AND leanSPHINCS` with domain-separated digests and bunker-mode ECDSA rotation.
    - [`HybridPQAI7702.sol`](src/HybridPQAI7702.sol): ERC-7201 EIP-7702 delegation target for EOAs adding permissionless `leanSPHINCS` relayed batch execution and hybrid ECDSA + `leanSPHINCS` ERC-1271 signatures.
 
-> **Status:** Unaudited emergency stopgap / research implementation. Verified across **33 Foundry tests** (26 independent EthLib KAT vectors + 2 independent `0age/slh-dsa-keccak-256s` Go & Rust/OpenCL vectors + 1,280 fuzz runs + cross-domain confusion, self-call, epoch-revocation & cross-chain replay tests + Safe v1.4.1 `execTransaction` & `execTransactionFromModule` + real EIP-7702 delegation tests) on both legacy `solc` and `--via-ir`. Do not deploy to mainnet holding material funds without an independent audit.
+> **Status:** Unaudited emergency stopgap / research implementation. Verified across **39 Foundry tests** (26 independent EthLib KAT vectors + 2 independent `0age/slh-dsa-keccak-256s` Go & Rust/OpenCL vectors + 2,816 fuzz runs + cross-domain confusion, self-call, epoch-revocation & cross-chain replay tests + Safe `execTransaction` & `execTransactionFromModule` + real EIP-7702 delegation tests) on both legacy `solc` and `--via-ir`, plus **8 Halmos SMT symbolic equivalence proofs** (`test/SlhDsaEquivalence.t.sol`, 1.46s, 0 truncated bounds) proving the 6 extracted `SLH-DSA-Keccak-256s` Yul kernels bit-for-bit equivalent to their readable FIPS 205 reference (with full end-to-end `verify` memory layout, `cdPtr`, and `PK.seed` persistence covered by the Foundry cross-signer vectors and fuzzers). Do not deploy to mainnet holding material funds without an independent audit.
 
 ## Side-by-Side EVM Benchmarks (`solc 0.8.38`, `optimizer_runs = 1_000_000`, Prague / Pectra)
 
@@ -63,21 +63,24 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 / v1.5.0 hybrid ECDSA
 - [`src/LeanSphincsVerifier.sol`](src/LeanSphincsVerifier.sol) & [`src/LeanSphincsVerifierContract.sol`](src/LeanSphincsVerifierContract.sol) — Yul verifier for `ethereum/EthLib`'s `leanSPHINCS` (`n = 16`).
 - [`src/SlhDsaKeccak256sVerifier.sol`](src/SlhDsaKeccak256sVerifier.sol) & [`src/SlhDsaKeccak256sVerifierContract.sol`](src/SlhDsaKeccak256sVerifierContract.sol) — Yul verifier for `SLH-DSA-Keccak-256s` (`n = 32`).
 - [`src/HybridPQAIAccount.sol`](src/HybridPQAIAccount.sol) & [`src/interfaces/IERC1271.sol`](src/interfaces/IERC1271.sol) — ERC-1271 dual ECDSA + `leanSPHINCS` account with domain-separated digests and bunker-mode rotation.
-- [`src/HybridPQAISafeGuard.sol`](src/HybridPQAISafeGuard.sol) — Safe v1.3 / v1.4.1 `TransactionGuard` + `ModuleGuard` enforcing `leanSPHINCS` co-signatures.
+- [`src/HybridPQAISafeGuard.sol`](src/HybridPQAISafeGuard.sol) — Safe v1.3 / v1.4.1 / v1.5.0 `TransactionGuard` + Safe v1.5.0 `ModuleGuard` enforcing `leanSPHINCS` co-signatures.
 - [`src/HybridPQAI7702.sol`](src/HybridPQAI7702.sol) — ERC-7201 EIP-7702 EOA delegation target.
 - [`scripts/lean_sphincs_cli.c`](scripts/lean_sphincs_cli.c) — Zero-dependency C99 `leanSPHINCS` keygen/signer (verified bit-for-bit against EthLib `sign_known_answer`).
 - [`scripts/slh_dsa_256s_cli.c`](scripts/slh_dsa_256s_cli.c) — Zero-dependency C99 `SLH-DSA-Keccak-256s` keygen/signer.
 - [`scripts/sync_ethlib_vectors.py`](scripts/sync_ethlib_vectors.py) — SHA-256-verifies and exports all 26 `ethereum/EthLib` KAT verify vectors into [`test/vectors/ethlib_verify.json`](test/vectors/ethlib_verify.json).
-- [`test/`](test/) — 33 Foundry tests (EthLib KATs, 0age Go & Rust/OpenCL SLH-DSA vectors, 1,280 fuzz runs, cross-domain confusion & replay protection, key rotation, Safe v1.4.1 transaction/module guard & `v = 0` harness, EIP-7702 delegation).
+- [`test/`](test/) — 39 Foundry tests + 8 Halmos symbolic equivalence proofs (`test/SlhDsaEquivalence.t.sol`, verifying the 1/2/4/8 WOTS+ unroll, branchless climb, 22×14-bit FORS slicing, merged 67-chain checksum, ADRS packing, and 129B `H_msg` counter).
 
 ## Quickstart
 
 ```bash
-# Run all 33 tests with gas report (legacy solc)
+# Run all 39 tests with gas report (legacy solc)
 forge test -vv --gas-report
 
 # Also verify under --via-ir
 FOUNDRY_PROFILE=ir forge test
+
+# Run formal Halmos symbolic equivalence proofs (8/8 PASS in ~1.5s)
+halmos --contract SlhDsaEquivalenceTest --loop 68
 
 # Inspect exact contract bytecode sizes
 forge build --sizes
