@@ -48,7 +48,7 @@ interface IBaseTransactionGuard {
 }
 
 /// @title IModuleGuard
-/// @notice Exact Gnosis Safe v1.4.1 ModuleGuard interface (ERC-165 ID `0x58401ed8`).
+/// @notice Exact Gnosis Safe v1.5.0 ModuleGuard interface (ERC-165 ID `0x58401ed8`).
 interface IModuleGuard {
     function checkModuleTransaction(
         address to,
@@ -62,19 +62,19 @@ interface IModuleGuard {
 }
 
 /// @title HybridPQAISafeGuard
-/// @notice Drop-in Gnosis Safe v1.3 / v1.4.1 TransactionGuard AND ModuleGuard that mandates a
-///         valid `leanSPHINCS` co-signature on EVERY Safe `execTransaction` AND (when attached
-///         via `setModuleGuard` on Safe v1.4.1+) EVERY `execTransactionFromModule`.
+/// @notice Drop-in Gnosis Safe v1.3 / v1.4.1 / v1.5.0 TransactionGuard AND Safe v1.5.0 ModuleGuard
+///         that mandates a valid `leanSPHINCS` co-signature on EVERY Safe `execTransaction` AND
+///         (when attached via `setModuleGuard` on Safe v1.5.0+) EVERY `execTransactionFromModule`.
 /// @dev Threat model ("bunker mode" for custodians & security councils):
-///      - Attach via `Safe.setGuard(guard)` AND (on Safe v1.4.1+) `Safe.setModuleGuard(guard)`.
-///        On Safe v1.3 (which lacks `setModuleGuard`), disable all ECDSA-controlled Safe modules.
+///      - Attach via `Safe.setGuard(guard)` AND (on Safe v1.5.0+) `Safe.setModuleGuard(guard)`.
+///        On Safe v1.3.0 / v1.4.1 (which lack `setModuleGuard`), disable all ECDSA-controlled Safe modules.
 ///      - Even if ALL M-of-N classical ECDSA owners (and enabled module signers) on a Safe are
 ///        compromised simultaneously, no transaction can execute without an explicit `leanSPHINCS`
 ///        approval of its exact domain-separated hash.
 ///      - Compatible with all existing Safe UIs and hardware wallets because Safe's `signatures`
 ///        parameter stays untouched: `approveSafeTx` / `approveModuleTx` can be submitted beforehand
 ///        or atomically in the same Multicall3 bundle right before Safe execution.
-///      - Safe nonce ordering: in Safe v1.3.0 and v1.4.1, `execTransaction` increments `safe.nonce`
+///      - Safe nonce ordering: in Safe v1.3.0–v1.5.0, `execTransaction` increments `safe.nonce`
 ///        BEFORE calling `guard.checkTransaction(...)`, so `checkTransaction` recomputes `safeTxHash`
 ///        using `ISafeMinimal(safe).nonce() - 1`. Module executions do not increment `safe.nonce`, so
 ///        this guard tracks a dedicated monotonic `moduleNonce`.
@@ -85,7 +85,7 @@ contract HybridPQAISafeGuard is IBaseTransactionGuard, IModuleGuard {
     /// @notice ERC-165 interface ID for Safe v1.4.1 `ITransactionGuard` (`BaseTransactionGuard`).
     bytes4 public constant SAFE_GUARD_INTERFACE_ID = 0xe6d7a83a;
 
-    /// @notice ERC-165 interface ID for Safe v1.4.1 `IModuleGuard` (`BaseModuleGuard`).
+    /// @notice ERC-165 interface ID for Safe v1.5.0 `IModuleGuard` (`BaseModuleGuard`).
     bytes4 public constant SAFE_MODULE_GUARD_INTERFACE_ID = 0x58401ed8;
 
     /// @notice Domain-separation typehash for `approveSafeTx`.

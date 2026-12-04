@@ -1,11 +1,11 @@
 # `lean-sphincs-evm`
 
-Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 hybrid ECDSA stopgaps (TransactionGuard + ModuleGuard + ERC-1271 owner), EIP-7702 EOA delegation stopgap, and zero-dependency C99 reference signers for Keccak-256 stateless hash-based signatures on Ethereum:
+Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 / v1.5.0 hybrid ECDSA stopgaps (TransactionGuard + Safe v1.5.0 ModuleGuard + ERC-1271 owner), EIP-7702 EOA delegation stopgap, and zero-dependency C99 reference signers for Keccak-256 stateless hash-based signatures on Ethereum:
 
 1. **`leanSPHINCS` (`n = 16`)** — exact EVM implementation of [`ethereum/EthLib`](https://github.com/ethereum/EthLib)'s formally verified Keccak-256 scheme (`EthLib/Cryptography/Sphincs/`, commit `dce7a2de2`), differentially verified bit-for-bit against all **26 independent SHA-256-pinned EthLib verification vectors**.
 2. **`SLH-DSA-Keccak-256s` (`n = 32`)** — FIPS 205 `SLH-DSA-256s` (NIST Level 5) instantiated with Ethereum-native Keccak-256 (matching [`0age/slh-dsa-keccak-256s`](https://github.com/0age/slh-dsa-keccak-256s)'s exact 1-byte `H_msg` counter over bare 32-byte hashes) for apples-to-apples EVM gas, calldata, and security comparison — **cross-verified bit-for-bit against three independent signers**: 0age's Go signer (`zeroage_go_vector.json`), 0age's Rust/OpenCL signer (`zeroage_rust_vector.json`), and our zero-dependency C99 signer ([`scripts/slh_dsa_256s_cli.c`](scripts/slh_dsa_256s_cli.c)).
 3. **Drop-in Stopgap Contracts** —
-   - [`HybridPQAISafeGuard.sol`](src/HybridPQAISafeGuard.sol): Safe v1.3 / v1.4.1 **`ITransactionGuard` (`0xe6d7a83a`) + `IModuleGuard` (`0x58401ed8`)** mandating `leanSPHINCS` co-signatures on both `execTransaction` and `execTransactionFromModule`.
+   - [`HybridPQAISafeGuard.sol`](src/HybridPQAISafeGuard.sol): Safe v1.3 / v1.4.1 / v1.5.0 **`ITransactionGuard` (`0xe6d7a83a`) + Safe v1.5.0 `IModuleGuard` (`0x58401ed8`)** mandating `leanSPHINCS` co-signatures on both `execTransaction` and `execTransactionFromModule`.
    - [`HybridPQAIAccount.sol`](src/HybridPQAIAccount.sol): ERC-1271 `v = 0` Safe contract owner enforcing `ECDSA AND leanSPHINCS` with domain-separated digests and bunker-mode ECDSA rotation.
    - [`HybridPQAI7702.sol`](src/HybridPQAI7702.sol): ERC-7201 EIP-7702 delegation target for EOAs adding permissionless `leanSPHINCS` relayed batch execution and hybrid ECDSA + `leanSPHINCS` ERC-1271 signatures.
 
@@ -46,9 +46,9 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 hybrid ECDSA stopgaps
 ## Three Drop-In Deployment Patterns
 
 1. **Existing Gnosis Safe Guard (`HybridPQAISafeGuard.sol`) — Zero owner changes:**
-   - Deploy `HybridPQAISafeGuard(safe, pqPubKey)` and attach it via **`Safe.setGuard(guard)`** (ERC-165 `0xe6d7a83a`) AND, on Safe v1.4.1+, **`Safe.setModuleGuard(guard)`** (ERC-165 `0x58401ed8`).
-   - Safe's existing ECDSA owners and UIs keep working unchanged, while **every** `execTransaction` (including `setGuard(0)` / `setModuleGuard(0)`) and **every** `execTransactionFromModule` is blocked unless explicitly pre-approved via `approveSafeTx` / `approveModuleTx` (ahead of time or atomically in a Multicall3 bundle). Approvals are epoch-keyed to `rotationNonce + 1`, so rotating `pqPubKey` instantaneously revokes all unconsumed pre-approvals in O(1).
-   - **Safe v1.3 caveat:** Safe v1.3 does not support `setModuleGuard`; on Safe v1.3, disable all ECDSA-controlled Safe modules when relying on `TransactionGuard`.
+   - Deploy `HybridPQAISafeGuard(safe, pqPubKey)` and attach it via **`Safe.setGuard(guard)`** (Safe v1.3 / v1.4.1 / v1.5.0, ERC-165 `0xe6d7a83a`) AND, on Safe v1.5.0+, **`Safe.setModuleGuard(guard)`** (ERC-165 `0x58401ed8`).
+   - Safe's existing ECDSA owners and UIs keep working unchanged, while **every** `execTransaction` (including `setGuard(0)` / `setModuleGuard(0)`) and (on Safe v1.5.0+) **every** `execTransactionFromModule` is blocked unless explicitly pre-approved via `approveSafeTx` / `approveModuleTx` (ahead of time or atomically in a Multicall3 bundle). Approvals are epoch-keyed to `rotationNonce + 1`, so rotating `pqPubKey` instantaneously revokes all unconsumed pre-approvals in O(1).
+   - **Safe v1.3.0 / v1.4.1 caveat:** `setModuleGuard` was added in Safe v1.5.0; on Safe v1.3.0 and v1.4.1, disable all ECDSA-controlled Safe modules when relying on `TransactionGuard`.
 2. **Gnosis Safe Contract Owner (`HybridPQAIAccount.sol`) — Native Safe `v = 0` ERC-1271 owner:**
    - Deploy `HybridPQAIAccount(ecdsaOwner, pqPubKey)` and add it as a Safe owner (`addOwnerWithThreshold` / `swapOwner`).
    - Requires **both** valid low-`s` ECDSA and valid `leanSPHINCS` over `erc1271Digest(hash) = keccak256(abi.encode(ERC1271_TYPEHASH, block.chainid, address(this), hash))`, preventing cross-domain signature confusion with `rotateEcdsaOwner` / `rotatePqPubKey` and cross-chain / cross-account replay.
