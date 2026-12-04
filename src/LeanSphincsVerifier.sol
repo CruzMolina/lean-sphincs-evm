@@ -43,22 +43,32 @@ library LeanSphincsVerifier {
             // word at offset +48 and then overwriting offset +64 (or ignoring bytes past the hash
             // length) eliminates nearly all 128-bit shifts and bitmasks across all 515 hashes.
 
-            // Shared branchless Merkle climb for both FORS (type=3, keyPair=leaf0, height=10)
-            // and hypertree layers (type=2, keyPair=0, height=8 or 10).
+            // Shared branchless 2x-unrolled Merkle climb for both FORS (type=3, keyPair=leaf0, height=10)
+            // and hypertree layers (type=2, keyPair=0, height=8 or 10; all heights are even).
+            // Placement invariant: mstore(hBuf48 + off, node) writes 16B digest + 16B tail (at hBuf64..79
+            // when off=0, or unused padding hBuf80..95 when off=16, strictly below tBuf at hBuf+0x60=96);
+            // calldatacopy(hBuf64 - off, cdPtr, 16) then writes the exact 16B sibling without touching node.
             function climb(hBuf, baseAdrs, cdPtr, node, pos, height) -> nextCd, root {
                 let hBuf32 := add(hBuf, 32)
                 let hBuf48 := add(hBuf, 48)
-                for {} height { height := sub(height, 1) } {
-                    // Increment tree height word2 (bits 191..160) by 1
+                for {} height { height := sub(height, 2) } {
+                    // Step 1
                     baseAdrs := add(baseAdrs, 0x0000000000000000000000010000000000000000000000000000000000000000)
-                    let mask := sub(0, and(pos, 1))
+                    let off := shl(4, and(pos, 1))
                     pos := shr(1, pos)
                     mstore(hBuf32, or(baseAdrs, shl(128, pos)))
-                    let sib := calldataload(cdPtr)
-                    cdPtr := add(cdPtr, 16)
-                    let diff := and(xor(node, sib), mask)
-                    mstore(hBuf48, xor(node, diff))
-                    mstore(add(hBuf, 64), xor(sib, diff))
+                    mstore(add(hBuf48, off), node)
+                    calldatacopy(sub(add(hBuf, 64), off), cdPtr, 16)
+                    node := keccak256(hBuf, 80)
+
+                    // Step 2
+                    baseAdrs := add(baseAdrs, 0x0000000000000000000000010000000000000000000000000000000000000000)
+                    off := shl(4, and(pos, 1))
+                    pos := shr(1, pos)
+                    mstore(hBuf32, or(baseAdrs, shl(128, pos)))
+                    mstore(add(hBuf48, off), node)
+                    calldatacopy(sub(add(hBuf, 64), off), add(cdPtr, 16), 16)
+                    cdPtr := add(cdPtr, 32)
                     node := keccak256(hBuf, 80)
                 }
                 nextCd := cdPtr
@@ -76,9 +86,14 @@ library LeanSphincsVerifier {
                 }
 
                 let tDst := add(hBuf, 0x90)
+                let tEnd := add(tDst, 384)
+                let kappaBase := 0
 
-                for { let kappa := 0 } lt(kappa, 24) { kappa := add(kappa, 1) } {
-                    let tIdx := or(shl(10, kappa), shr(246, d0))
+                for {} iszero(eq(tDst, tEnd)) {
+                    tDst := add(tDst, 16)
+                    kappaBase := add(kappaBase, 1024)
+                } {
+                    let tIdx := or(kappaBase, shr(246, d0))
                     d0 := shl(10, d0)
 
                     // z = 0: leaf hash F(PK.seed, ADRS_fors(idx, 0, tIdx), secret)
@@ -90,7 +105,6 @@ library LeanSphincsVerifier {
                     // z = 1..10: climb FORS Merkle path
                     cdPtr, node := climb(hBuf, forsBase, cdPtr, node, tIdx, 10)
                     mstore(tDst, node)
-                    tDst := add(tDst, 16)
                 }
 
                 nextCd := cdPtr
@@ -130,7 +144,7 @@ library LeanSphincsVerifier {
 
                     let tDst := add(tBuf, 48)
                     let tEnd := add(tDst, 1024)
-                    for {} lt(tDst, tEnd) {
+                    for {} iszero(eq(tDst, tEnd)) {
                         tDst := add(tDst, 16)
                         leafShifted := add(leafShifted, 0x0000000000000000000000010000000000000000000000000000000000000000)
                     } {
@@ -139,17 +153,27 @@ library LeanSphincsVerifier {
                         let val := calldataload(cdPtr)
                         cdPtr := add(cdPtr, 16)
 
-                        if lt(mu, 3) {
-                            if iszero(mu) {
-                                mstore(hBuf32, leafShifted)
-                                mstore(hBuf48, val)
-                                val := keccak256(hBuf, 64)
-                            }
-                            if lt(mu, 2) {
-                                mstore(hBuf32, or(leafShifted, 0x0000000000000000000000000000000100000000000000000000000000000000))
-                                mstore(hBuf48, val)
-                                val := keccak256(hBuf, 64)
-                            }
+                        switch mu
+                        case 0 {
+                            mstore(hBuf32, leafShifted)
+                            mstore(hBuf48, val)
+                            val := keccak256(hBuf, 64)
+                            mstore(hBuf32, or(leafShifted, 0x0000000000000000000000000000000100000000000000000000000000000000))
+                            mstore(hBuf48, val)
+                            val := keccak256(hBuf, 64)
+                            mstore(hBuf32, or(leafShifted, 0x0000000000000000000000000000000200000000000000000000000000000000))
+                            mstore(hBuf48, val)
+                            val := keccak256(hBuf, 64)
+                        }
+                        case 1 {
+                            mstore(hBuf32, or(leafShifted, 0x0000000000000000000000000000000100000000000000000000000000000000))
+                            mstore(hBuf48, val)
+                            val := keccak256(hBuf, 64)
+                            mstore(hBuf32, or(leafShifted, 0x0000000000000000000000000000000200000000000000000000000000000000))
+                            mstore(hBuf48, val)
+                            val := keccak256(hBuf, 64)
+                        }
+                        case 2 {
                             mstore(hBuf32, or(leafShifted, 0x0000000000000000000000000000000200000000000000000000000000000000))
                             mstore(hBuf48, val)
                             val := keccak256(hBuf, 64)
