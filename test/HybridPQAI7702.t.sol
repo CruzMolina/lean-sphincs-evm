@@ -151,6 +151,36 @@ contract HybridPQAI7702Test is Test {
         assertEq(HybridPQAI7702(eoa).isValidSignature(erc1271Hash, dualSig), bytes4(0xffffffff));
     }
 
+    function test_legacyIsValidSignatureForSafeV141() public {
+        HybridPQAI7702.Call[] memory calls = _sampleBatch();
+        bytes memory data = abi.encode(
+            HybridPQAI7702(eoa).EXECUTE_TYPEHASH(),
+            block.chainid,
+            eoa,
+            uint256(0),
+            deadline,
+            HybridPQAI7702(eoa).hashCalls(calls)
+        );
+        bytes32 dataHash = keccak256(data);
+        assertEq(dataHash, HybridPQAI7702(eoa).executeDigest(calls, 0, deadline));
+        bytes memory dualSig =
+            bytes.concat(_signEcdsa(EOA_PK, HybridPQAI7702(eoa).erc1271Digest(dataHash)), pqSigConfusedErc1271);
+
+        // Uninitialized delegated EOA rejects legacy ERC-1271
+        assertEq(HybridPQAI7702(eoa).isValidSignature(data, dualSig), bytes4(0xffffffff));
+
+        vm.prank(eoa);
+        HybridPQAI7702(eoa).initialize(pqPubKey1);
+
+        assertEq(HybridPQAI7702(eoa).isValidSignature(data, dualSig), HybridPQAI7702(eoa).LEGACY_ERC1271_MAGIC_VALUE());
+        assertEq(HybridPQAI7702(eoa).isValidSignature(dataHash, dualSig), HybridPQAI7702(eoa).ERC1271_MAGIC_VALUE());
+
+        bytes memory otherData = bytes.concat(data);
+        otherData[0] = bytes1(uint8(otherData[0]) ^ 0x01);
+        assertEq(HybridPQAI7702(eoa).isValidSignature(otherData, dualSig), bytes4(0xffffffff));
+        assertEq(HybridPQAI7702(eoa).isValidSignature(data, pqSigConfusedErc1271), bytes4(0xffffffff));
+    }
+
     function test_executeRejectsSelfCall() public {
         vm.prank(eoa);
         HybridPQAI7702(eoa).initialize(pqPubKey1);

@@ -9,7 +9,7 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 / v1.5.0 hybrid ECDSA
    - [`HybridPQAIAccount.sol`](src/HybridPQAIAccount.sol): ERC-1271 `v = 0` Safe contract owner enforcing `ECDSA AND leanSPHINCS` with domain-separated digests and bunker-mode ECDSA rotation.
    - [`HybridPQAI7702.sol`](src/HybridPQAI7702.sol): ERC-7201 EIP-7702 delegation target for EOAs adding permissionless `leanSPHINCS` relayed batch execution and hybrid ECDSA + `leanSPHINCS` ERC-1271 signatures.
 
-> **Status:** Unaudited emergency stopgap / research implementation. Verified across **46 Foundry tests** (26 independent EthLib KAT vectors + 2 independent `0age/slh-dsa-keccak-256s` Go & Rust/OpenCL vectors + 4,608 fuzz runs + cross-domain confusion, self-call, epoch-revocation & cross-chain replay tests + Safe `execTransaction` & `execTransactionFromModule` + real EIP-7702 delegation tests) on both legacy `solc` and `--via-ir`, plus **16 Halmos SMT symbolic equivalence proofs** (~2.6s total, 0 truncated bounds, enforced in CI) proving the 7 extracted `leanSPHINCS` Yul kernels (`test/LeanSphincsEquivalence.t.sol`, 8 proofs) and the 6 extracted `SLH-DSA-Keccak-256s` Yul kernels (`test/SlhDsaEquivalence.t.sol`, 8 proofs) bit-for-bit equivalent to their readable specifications (with full end-to-end `verify` memory layout, `cdPtr` advancement, and `PK.seed` persistence covered by the Foundry KATs, cross-signer vectors, and fuzzers). Do not deploy to mainnet holding material funds without an independent audit.
+> **Status:** Unaudited emergency stopgap / research implementation. Verified across **48 Foundry tests** (26 independent EthLib KAT vectors + 2 independent `0age/slh-dsa-keccak-256s` Go & Rust/OpenCL vectors + 4,608 fuzz runs + cross-domain confusion, self-call, epoch-revocation & cross-chain replay tests + Safe `execTransaction` & `execTransactionFromModule` + Safe v1.3.0/v1.4.1 legacy `0x20c13b0b` & v1.5.0 `0x1626ba7e` ERC-1271 + real EIP-7702 delegation tests) on both legacy `solc` and `--via-ir`, plus **16 Halmos SMT symbolic equivalence proofs** (~2.6s total, 0 truncated bounds, enforced in CI) proving the 7 extracted `leanSPHINCS` Yul kernels (`test/LeanSphincsEquivalence.t.sol`, 8 proofs) and the 6 extracted `SLH-DSA-Keccak-256s` Yul kernels (`test/SlhDsaEquivalence.t.sol`, 8 proofs) bit-for-bit equivalent to their readable specifications (with full end-to-end `verify` memory layout, `cdPtr` advancement, and `PK.seed` persistence covered by the Foundry KATs, cross-signer vectors, and fuzzers). Do not deploy to mainnet holding material funds without an independent audit.
 
 ## Side-by-Side EVM Benchmarks (`solc 0.8.38`, `optimizer_runs = 1_000_000`, Prague / Pectra)
 
@@ -34,12 +34,12 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 / v1.5.0 hybrid ECDSA
 
 | Contract / Method | Gas (`--gas-report`) | Runtime Size | Notes |
 | --- | ---: | ---: | --- |
-| `HybridPQAIAccount.isValidSignature` (ECDSA + `leanSPHINCS`) | **123,037 gas** (view exec) | **3,990 B** | Domain-separated `erc1271Digest(hash)` + EIP-2 low-`s` ECDSA + `leanSPHINCS` (`15,738` fail-fast on bad ECDSA) |
-| `HybridPQAIAccount.rotateEcdsaOwner` | **331k gas** (tx, EIP-7623 floor) | **3,990 B** | Bunker-mode ECDSA rotation authorized by `leanSPHINCS` alone (7,740B calldata hits Pectra EIP-7623 floor) |
-| `HybridPQAIAccount.rotatePqPubKey` | **334k gas** (tx, EIP-7623 floor) | **3,990 B** | Dual-authorized PQ rotation (7,805B calldata hits Pectra EIP-7623 floor) |
+| `HybridPQAIAccount.isValidSignature` (ECDSA + `leanSPHINCS`) | **123,037 gas** (view exec) | **4,250 B** | Domain-separated `erc1271Digest(hash)` + EIP-2 low-`s` ECDSA + `leanSPHINCS` (`0x1626ba7e` + Safe v1.3/v1.4.1 `0x20c13b0b`; `15,738` fail-fast on bad ECDSA) |
+| `HybridPQAIAccount.rotateEcdsaOwner` | **331k gas** (tx, EIP-7623 floor) | **4,250 B** | Bunker-mode ECDSA rotation authorized by `leanSPHINCS` alone (7,740B calldata hits Pectra EIP-7623 floor) |
+| `HybridPQAIAccount.rotatePqPubKey` | **334k gas** (tx, EIP-7623 floor) | **4,250 B** | Dual-authorized PQ rotation (7,805B calldata hits Pectra EIP-7623 floor) |
 | `HybridPQAISafeGuard.approveSafeTx` | **331,550 gas** (tx, EIP-7623 floor) | **6,826 B** | Verifies `leanSPHINCS` + writes approval slot for `execTransaction` (Prague/Pectra EIP-7623 floor) |
 | `HybridPQAISafeGuard.approveModuleTx` | **331,760 gas** (tx, EIP-7623 floor) | **6,826 B** | Verifies `leanSPHINCS` + writes approval slot for `execTransactionFromModule` (monotonic `moduleNonce`) |
-| `HybridPQAI7702.isValidSignature` (delegated EOA) | **132,792 gas** (view call) | **6,269 B** | ERC-7201 storage, dual EOA ECDSA + `leanSPHINCS` over `erc1271Digest(hash)` |
+| `HybridPQAI7702.isValidSignature` (delegated EOA) | **132,792 gas** (view call) | **6,543 B** | ERC-7201 storage, dual EOA ECDSA + `leanSPHINCS` over `erc1271Digest(hash)` (`0x1626ba7e` + Safe v1.3/v1.4.1 `0x20c13b0b`) |
 
 *Note: Foundry's `--gas-report` reports execution-only gas for `view`/`pure` functions (`verify`, `isValidSignature`) and full transaction gas (21,000 intrinsic + standard calldata gas + execution) for state-changing calls (`approveSafeTx`, `approveModuleTx`, `rotateEcdsaOwner`, `rotatePqPubKey`). On post-Pectra L1, EIP-7623 imposes a ~330k calldata floor on standalone 7,740B transactions.*
 
@@ -68,12 +68,12 @@ Gas-optimized EVM/Yul verifiers, Gnosis Safe v1.3 / v1.4.1 / v1.5.0 hybrid ECDSA
 - [`scripts/lean_sphincs_cli.c`](scripts/lean_sphincs_cli.c) — Zero-dependency C99 `leanSPHINCS` keygen/signer (verified bit-for-bit against EthLib `sign_known_answer`).
 - [`scripts/slh_dsa_256s_cli.c`](scripts/slh_dsa_256s_cli.c) — Zero-dependency C99 `SLH-DSA-Keccak-256s` keygen/signer.
 - [`scripts/sync_ethlib_vectors.py`](scripts/sync_ethlib_vectors.py) — SHA-256-verifies and exports all 26 `ethereum/EthLib` KAT verify vectors into [`test/vectors/ethlib_verify.json`](test/vectors/ethlib_verify.json).
-- [`test/`](test/) — 46 Foundry tests + 16 Halmos SMT symbolic equivalence proofs (`test/LeanSphincsEquivalence.t.sol` covering SWAR digit-sum, `switch mu` WOTS+C chains, 2× branchless climb, 24×10-bit FORS slicing, hypertree layer split, split 48B ADRS packing, and 84B `H_msg`; `test/SlhDsaEquivalence.t.sol` covering 1/2/4/8 WOTS+ unroll, branchless climb, 22×14-bit FORS slicing, merged 67-chain checksum, ADRS packing, and 129B `H_msg`).
+- [`test/`](test/) — 48 Foundry tests + 16 Halmos SMT symbolic equivalence proofs (`test/LeanSphincsEquivalence.t.sol` covering SWAR digit-sum, `switch mu` WOTS+C chains, 2× branchless climb, 24×10-bit FORS slicing, hypertree layer split, split 48B ADRS packing, and 84B `H_msg`; `test/SlhDsaEquivalence.t.sol` covering 1/2/4/8 WOTS+ unroll, branchless climb, 22×14-bit FORS slicing, merged 67-chain checksum, ADRS packing, and 129B `H_msg`).
 
 ## Quickstart
 
 ```bash
-# Run all 46 tests with gas report (legacy solc)
+# Run all 48 tests with gas report (legacy solc)
 forge test -vv --gas-report
 
 # Also verify under --via-ir

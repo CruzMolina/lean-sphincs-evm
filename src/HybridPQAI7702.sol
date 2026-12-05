@@ -41,6 +41,10 @@ contract HybridPQAI7702 is IERC1271 {
     /// @notice ERC-1271 magic value (`bytes4(keccak256("isValidSignature(bytes32,bytes)"))`).
     bytes4 public constant ERC1271_MAGIC_VALUE = 0x1626ba7e;
 
+    /// @notice Legacy ERC-1271 magic value (`bytes4(keccak256("isValidSignature(bytes,bytes)"))`) expected by
+    ///         Safe v1.3.0 / v1.4.1 from `v = 0` contract owners.
+    bytes4 public constant LEGACY_ERC1271_MAGIC_VALUE = 0x20c13b0b;
+
     /// @notice ERC-1271 failure sentinel.
     bytes4 internal constant ERC1271_INVALID = 0xffffffff;
 
@@ -132,12 +136,14 @@ contract HybridPQAI7702 is IERC1271 {
     /// @dev Enforces BOTH valid EIP-2 low-`s` ECDSA from `address(this)` AND valid `leanSPHINCS`
     ///      over `erc1271Digest(hash)`. Fails fast on uninitialized accounts or invalid ECDSA.
     function isValidSignature(bytes32 hash, bytes calldata signature) external view override returns (bytes4) {
-        bytes32 key = _layout().pqPubKey;
-        if (key == bytes32(0) || signature.length != DUAL_SIG_SIZE) return ERC1271_INVALID;
-        bytes32 digest = erc1271Digest(hash);
-        if (!_verifySelfEcdsa(digest, signature)) return ERC1271_INVALID;
-        if (!_verifyPq(key, digest, signature[65:])) return ERC1271_INVALID;
-        return ERC1271_MAGIC_VALUE;
+        return _isValidDualSignature(hash, signature) ? ERC1271_MAGIC_VALUE : ERC1271_INVALID;
+    }
+
+    /// @notice Legacy ERC-1271 entry point called by Safe v1.3.0 / v1.4.1 on `v = 0` contract owners.
+    /// @dev Verifies the same dual signature over `erc1271Digest(keccak256(data))`.
+    ///      Never reverts on uninitialized accounts or malformed/invalid signatures; returns `0xffffffff`.
+    function isValidSignature(bytes calldata data, bytes calldata signature) external view returns (bytes4) {
+        return _isValidDualSignature(keccak256(data), signature) ? LEGACY_ERC1271_MAGIC_VALUE : ERC1271_INVALID;
     }
 
     /// @notice Executes a batch of calls authorized by a valid `leanSPHINCS` signature.
@@ -190,6 +196,13 @@ contract HybridPQAI7702 is IERC1271 {
         l.nonce = nonce + 1;
         l.pqPubKey = newPqPubKey;
         emit PqPubKeyRotated(previousKey, newPqPubKey, nonce);
+    }
+
+    function _isValidDualSignature(bytes32 hash, bytes calldata signature) internal view returns (bool) {
+        bytes32 key = _layout().pqPubKey;
+        if (key == bytes32(0) || signature.length != DUAL_SIG_SIZE) return false;
+        bytes32 digest = erc1271Digest(hash);
+        return _verifySelfEcdsa(digest, signature) && _verifyPq(key, digest, signature[65:]);
     }
 
     function _layout() internal pure returns (Layout storage l) {
