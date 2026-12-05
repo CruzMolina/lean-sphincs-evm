@@ -20,6 +20,10 @@ contract HybridPQAIAccount is IERC1271 {
     /// @notice ERC-1271 magic value returned for valid signatures (`bytes4(keccak256("isValidSignature(bytes32,bytes)"))`).
     bytes4 public constant ERC1271_MAGIC_VALUE = 0x1626ba7e;
 
+    /// @notice Legacy ERC-1271 magic value (`bytes4(keccak256("isValidSignature(bytes,bytes)"))`) expected by
+    ///         Safe v1.3.0 / v1.4.1 from `v = 0` contract owners.
+    bytes4 public constant LEGACY_ERC1271_MAGIC_VALUE = 0x20c13b0b;
+
     /// @notice ERC-1271 failure sentinel.
     bytes4 internal constant ERC1271_INVALID = 0xffffffff;
 
@@ -75,11 +79,15 @@ contract HybridPQAIAccount is IERC1271 {
     ///      Checks ECDSA first (fail-fast ~3k gas) before verifying `leanSPHINCS` (~123k gas).
     ///      Never reverts on malformed or invalid signatures; returns `0xffffffff` instead.
     function isValidSignature(bytes32 hash, bytes calldata signature) external view override returns (bytes4) {
-        if (signature.length != DUAL_SIG_SIZE) return ERC1271_INVALID;
-        bytes32 digest = erc1271Digest(hash);
-        if (!_verifyEcdsa(digest, signature)) return ERC1271_INVALID;
-        if (!_verifyPq(digest, signature[65:])) return ERC1271_INVALID;
-        return ERC1271_MAGIC_VALUE;
+        return _isValidDualSignature(hash, signature) ? ERC1271_MAGIC_VALUE : ERC1271_INVALID;
+    }
+
+    /// @notice Legacy ERC-1271 entry point called by Safe v1.3.0 / v1.4.1 on `v = 0` contract owners.
+    /// @dev Safe passes the EIP-712 encoded transaction data, so the dual signature is checked over
+    ///      `erc1271Digest(keccak256(data))`, the same digest `isValidSignature(bytes32,bytes)` checks for the
+    ///      Safe transaction hash. Never reverts on malformed or invalid signatures; returns `0xffffffff` instead.
+    function isValidSignature(bytes calldata data, bytes calldata signature) external view returns (bytes4) {
+        return _isValidDualSignature(keccak256(data), signature) ? LEGACY_ERC1271_MAGIC_VALUE : ERC1271_INVALID;
     }
 
     /// @notice Computes the domain-separated 32-byte digest signed for ERC-1271 `isValidSignature`.
@@ -133,6 +141,12 @@ contract HybridPQAIAccount is IERC1271 {
         rotationNonce = nonce + 1;
         pqPubKey = newPqPubKey;
         emit PqPubKeyRotated(previousKey, newPqPubKey, nonce);
+    }
+
+    function _isValidDualSignature(bytes32 hash, bytes calldata signature) internal view returns (bool) {
+        if (signature.length != DUAL_SIG_SIZE) return false;
+        bytes32 digest = erc1271Digest(hash);
+        return _verifyEcdsa(digest, signature) && _verifyPq(digest, signature[65:]);
     }
 
     /// @dev Verifies the leading 65-byte secp256k1 ECDSA signature (`r || s || v`) with EIP-2 low-s check.
