@@ -97,6 +97,25 @@ contract HybridPQAIAccountTest is Test {
         assertEq(account.ecdsaOwner(), owner1);
     }
 
+    function test_legacyIsValidSignatureForSafeV141() public view {
+        // Safe v1.3.0 / v1.4.1 pass the hash preimage to `isValidSignature(bytes,bytes)`;
+        // reuse the vector signed over `erc1271Digest(keccak256(data))`.
+        bytes memory data =
+            abi.encode(account.ROTATE_ECDSA_TYPEHASH(), block.chainid, address(account), uint256(0), attacker);
+        bytes32 dataHash = keccak256(data);
+        assertEq(dataHash, account.rotateEcdsaDigest(attacker, 0));
+        bytes memory dualSig =
+            bytes.concat(_signEcdsa(ECDSA_PK1, account.erc1271Digest(dataHash)), pqSigConfusedErc1271);
+
+        assertEq(account.isValidSignature(data, dualSig), account.LEGACY_ERC1271_MAGIC_VALUE());
+        assertEq(account.isValidSignature(dataHash, dualSig), account.ERC1271_MAGIC_VALUE());
+
+        bytes memory otherData = bytes.concat(data);
+        otherData[0] = bytes1(uint8(otherData[0]) ^ 0x01);
+        assertEq(account.isValidSignature(otherData, dualSig), bytes4(0xffffffff));
+        assertEq(account.isValidSignature(data, pqSigConfusedErc1271), bytes4(0xffffffff));
+    }
+
     function test_isValidSignatureRejectsCrossChainReplay() public {
         bytes32 digestOn31337 = account.erc1271Digest(txHash1);
         bytes memory dualSig = bytes.concat(_signEcdsa(ECDSA_PK1, digestOn31337), pqSigMsg1);

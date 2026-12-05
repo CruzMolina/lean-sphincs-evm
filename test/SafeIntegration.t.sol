@@ -12,6 +12,11 @@ import {
     ISafeMinimal
 } from "../src/HybridPQAISafeGuard.sol";
 
+/// @notice Legacy ERC-1271 interface that Safe v1.3.0 / v1.4.1 call on `v = 0` contract owners.
+interface ISafeSignatureValidatorV141 {
+    function isValidSignature(bytes memory _data, bytes memory _signature) external view returns (bytes4);
+}
+
 /// @notice Minimal Gnosis Safe v1.4.1 harness reproducing exact EIP-712 hashing,
 ///         nonce increment before `guard.checkTransaction`, ERC-165 guard validation,
 ///         and `v = 0` ERC-1271 contract-signature verification.
@@ -94,6 +99,25 @@ contract MockSafeV141 is ISafeMinimal {
         address payable refundReceiver,
         uint256 _nonce
     ) public view override returns (bytes32) {
+        return keccak256(
+            encodeTransactionData(
+                to, value, data, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, _nonce
+            )
+        );
+    }
+
+    function encodeTransactionData(
+        address to,
+        uint256 value,
+        bytes calldata data,
+        Operation operation,
+        uint256 safeTxGas,
+        uint256 baseGas,
+        uint256 gasPrice,
+        address gasToken,
+        address refundReceiver,
+        uint256 _nonce
+    ) public view returns (bytes memory) {
         bytes32 safeTxHash = keccak256(
             abi.encode(
                 SAFE_TX_TYPEHASH,
@@ -109,7 +133,7 @@ contract MockSafeV141 is ISafeMinimal {
                 _nonce
             )
         );
-        return keccak256(abi.encodePacked(bytes1(0x19), bytes1(0x01), domainSeparator(), safeTxHash));
+        return abi.encodePacked(bytes1(0x19), bytes1(0x01), domainSeparator(), safeTxHash);
     }
 
     function execTransaction(
@@ -125,10 +149,11 @@ contract MockSafeV141 is ISafeMinimal {
         bytes memory signatures
     ) external returns (bool success) {
         // Exact Safe v1.4.1 order: compute txHash with current nonce, THEN increment nonce
-        bytes32 txHash = getTransactionHash(
+        bytes memory txHashData = encodeTransactionData(
             to, value, data, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, nonce++
         );
-        _checkSignature(txHash, signatures);
+        bytes32 txHash = keccak256(txHashData);
+        _checkSignature(txHash, txHashData, signatures);
 
         if (guard != address(0)) {
             IBaseTransactionGuard(guard).checkTransaction(
@@ -145,7 +170,7 @@ contract MockSafeV141 is ISafeMinimal {
         }
     }
 
-    function _checkSignature(bytes32 dataHash, bytes memory signatures) internal view {
+    function _checkSignature(bytes32 dataHash, bytes memory data, bytes memory signatures) internal view {
         require(signatures.length >= 65, "GS020");
         bytes32 r;
         bytes32 s;
@@ -171,7 +196,8 @@ contract MockSafeV141 is ISafeMinimal {
                 // Safe v1.4.1 passes a slice pointer directly into staticcall without byte-by-byte copying
                 contractSig := add(add(signatures, 0x20), offset)
             }
-            require(IERC1271(signer).isValidSignature(dataHash, contractSig) == 0x1626ba7e, "GS024");
+            // Safe v1.4.1 calls the legacy `isValidSignature(bytes,bytes)` with the EIP-712 encoded tx data
+            require(ISafeSignatureValidatorV141(signer).isValidSignature(data, contractSig) == 0x20c13b0b, "GS024");
         } else {
             signer = ecrecover(dataHash, v, r, s);
         }
